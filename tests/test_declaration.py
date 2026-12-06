@@ -7,24 +7,46 @@ from meridian.plugin.v1 import operations_pb2 as ops
 from sec_edgar.declaration import DECLARATION
 from sec_edgar.declared import TERMS
 
+PUSH_PULL = ["OBSERVATION_MODE_PUSH", "OBSERVATION_MODE_PULL"]
 
-def test_one_dataset_of_filings() -> None:
-    (filings,) = DECLARATION.catalogue
-    assert filings.key == "edgar_filings"
-    assert list(filings.data_types) == ["meridian.v1.Filing"]
-    assert filings.vendor == "U.S. Securities and Exchange Commission (EDGAR)"
-    assert [ops.ObservationMode.Name(m) for m in filings.modes] == [
-        "OBSERVATION_MODE_PUSH", "OBSERVATION_MODE_PULL"
-    ]  # fmt: skip
-    # Event-driven: silence is no fault. From 1994, and New York's day.
-    assert filings.cadence == 0 and filings.history > 11_000
-    assert filings.day_time_zone == "America/New_York" and not filings.calendar_id
-    assert not filings.venue_id and filings.gap_recovery == "backfill"
+
+def test_four_datasets_each_its_kind() -> None:
+    held = {d.key: d for d in DECLARATION.catalogue}
+    assert list(held) == ["edgar_filings", "edgar_facts", "edgar_13f", "edgar_dividends"]
+    kinds = {key: list(d.data_types) for key, d in held.items()}
+    assert kinds == {
+        "edgar_filings": ["meridian.v1.Filing"],
+        "edgar_facts": ["meridian.v1.ReportedFact"],
+        "edgar_13f": ["meridian.v1.HoldingsReport", "meridian.v1.Holding"],
+        "edgar_dividends": ["meridian.v1.CorporateActionAnnounced"],
+    }
+    modes = {key: [ops.ObservationMode.Name(m) for m in d.modes] for key, d in held.items()}
+    assert modes == {
+        "edgar_filings": PUSH_PULL,
+        "edgar_facts": PUSH_PULL,
+        "edgar_13f": PUSH_PULL,
+        "edgar_dividends": ["OBSERVATION_MODE_PULL"],
+    }
+    # Filings, facts and dividends arrive when filed; a 13F each quarter.
+    assert {key: d.cadence for key, d in held.items()} == {
+        "edgar_filings": 0, "edgar_facts": 0, "edgar_13f": 7_776_000, "edgar_dividends": 0,
+    }  # fmt: skip
+    # From 1994, 2009 (XBRL), mid-2013 (the XML information table) and 2001.
+    assert held["edgar_filings"].history > held["edgar_dividends"].history
+    assert held["edgar_dividends"].history > held["edgar_facts"].history
+    assert held["edgar_facts"].history > held["edgar_13f"].history > 4_800
+
+
+def test_each_as_filings_is_declared() -> None:
+    for each in DECLARATION.catalogue:
+        assert each.vendor == "U.S. Securities and Exchange Commission (EDGAR)"
+        assert each.day_time_zone == "America/New_York" and not each.calendar_id
+        assert not each.venue_id and each.gap_recovery == "backfill"
+        assert each.terms_and_pricing == TERMS
 
 
 def test_secs_terms_in_words_and_no_licence() -> None:
-    (filings,) = DECLARATION.catalogue
-    assert filings.terms_and_pricing == TERMS and len(TERMS) <= 2000
+    assert len(TERMS) <= 2000
     assert "User-Agent" in TERMS and "10 requests a second" in TERMS
     assert "seal" in TERMS
 

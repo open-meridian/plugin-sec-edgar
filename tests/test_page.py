@@ -90,7 +90,9 @@ def test_the_tools_answer_what_the_pages_show(client: PageClient) -> None:
     assert sources["Company submissions"]["last_release"] == "2026-11-20"
     assert sources["Ticker map"]["calls"] == 1
     read = client.call_tool("read_datasets").data
-    assert [s["dataset"] for s in read["served"]] == [FILINGS]
+    assert [s["dataset"] for s in read["served"]] == [
+        FILINGS, "sec-edgar:edgar_facts", "sec-edgar:edgar_13f", "sec-edgar:edgar_dividends"
+    ]  # fmt: skip
     assert read["served"][0]["recorded"] == 11  # ten pushed, one wanted
     filers = {f["cik"]: f for f in read["filers"]}
     assert filers[NORTHWIND]["entry"] == "ZZNW" and filers[NORTHWIND]["kept_current"]

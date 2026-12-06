@@ -1,0 +1,134 @@
+{
+ "cik": "900000005",
+ "entityType": "operating",
+ "sic": "7372",
+ "sicDescription": "Services-Prepackaged Software",
+ "ownerOrg": "",
+ "insiderTransactionForOwnerExists": 0,
+ "insiderTransactionForIssuerExists": 0,
+ "name": "Litware Inc",
+ "tickers": [
+  "ZZLW-B"
+ ],
+ "exchanges": [
+  "NYSE"
+ ],
+ "ein": "000000000",
+ "lei": null,
+ "description": "",
+ "website": "",
+ "investorWebsite": "",
+ "category": "Large accelerated filer",
+ "fiscalYearEnd": "1231",
+ "stateOfIncorporation": "TX",
+ "stateOfIncorporationDescription": "TX",
+ "addresses": {
+  "mailing": {
+   "street1": "1 Example Way",
+   "street2": null,
+   "city": "Example City",
+   "stateOrCountry": "NY",
+   "zipCode": "10000",
+   "stateOrCountryDescription": "NY",
+   "isForeignLocation": 0,
+   "foreignStateTerritory": null,
+   "country": null,
+   "countryCode": null
+  },
+  "business": {
+   "street1": "1 Example Way",
+   "street2": null,
+   "city": "Example City",
+   "stateOrCountry": "NY",
+   "zipCode": "10000",
+   "stateOrCountryDescription": "NY",
+   "isForeignLocation": 0,
+   "foreignStateTerritory": null,
+   "country": null,
+   "countryCode": null
+  }
+ },
+ "phone": "000-000-0000",
+ "flags": "",
+ "formerNames": [],
+ "filings": {
+  "recent": {
+   "accessionNumber": [
+    "0000900005-26-000031",
+    "0000900005-26-000024",
+    "0000900005-26-000019"
+   ],
+   "filingDate": [
+    "2026-10-22",
+    "2026-08-06",
+    "2026-07-23"
+   ],
+   "reportDate": [
+    "2026-10-21",
+    "2026-06-30",
+    "2026-07-21"
+   ],
+   "acceptanceDateTime": [
+    "2026-10-22T20:15:02.000Z",
+    "2026-08-06T20:20:33.000Z",
+    "2026-07-23T20:05:41.000Z"
+   ],
+   "act": [
+    "34",
+    "34",
+    "34"
+   ],
+   "form": [
+    "8-K",
+    "10-Q",
+    "8-K"
+   ],
+   "fileNumber": [
+    "028-00000",
+    "028-00000",
+    "028-00000"
+   ],
+   "filmNumber": [
+    "26000000",
+    "26000000",
+    "26000000"
+   ],
+   "items": [
+    "8.01,9.01",
+    "",
+    "8.01,9.01"
+   ],
+   "core_type": [
+    "8-K",
+    "10-Q",
+    "8-K"
+   ],
+   "size": [
+    40000,
+    40000,
+    40000
+   ],
+   "isXBRL": [
+    0,
+    0,
+    0
+   ],
+   "isInlineXBRL": [
+    0,
+    0,
+    0
+   ],
+   "primaryDocument": [
+    "lw-20261021.htm",
+    "lw-20260630.htm",
+    "lw-20260721.htm"
+   ],
+   "primaryDocDescription": [
+    "8-K",
+    "10-Q",
+    "8-K"
+   ]
+  },
+  "files": []
+ }
+}

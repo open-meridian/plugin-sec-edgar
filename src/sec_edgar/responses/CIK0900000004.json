@@ -1,0 +1,132 @@
+{
+ "cik": "900000004",
+ "entityType": "operating",
+ "sic": "6282",
+ "sicDescription": "Investment Advice",
+ "ownerOrg": "",
+ "insiderTransactionForOwnerExists": 0,
+ "insiderTransactionForIssuerExists": 0,
+ "name": "Tailspin Capital Management LLC",
+ "tickers": [],
+ "exchanges": [
+  "NYSE"
+ ],
+ "ein": "000000000",
+ "lei": null,
+ "description": "",
+ "website": "",
+ "investorWebsite": "",
+ "category": "",
+ "fiscalYearEnd": "1231",
+ "stateOfIncorporation": "TX",
+ "stateOfIncorporationDescription": "TX",
+ "addresses": {
+  "mailing": {
+   "street1": "1 Example Way",
+   "street2": null,
+   "city": "Example City",
+   "stateOrCountry": "NY",
+   "zipCode": "10000",
+   "stateOrCountryDescription": "NY",
+   "isForeignLocation": 0,
+   "foreignStateTerritory": null,
+   "country": null,
+   "countryCode": null
+  },
+  "business": {
+   "street1": "1 Example Way",
+   "street2": null,
+   "city": "Example City",
+   "stateOrCountry": "NY",
+   "zipCode": "10000",
+   "stateOrCountryDescription": "NY",
+   "isForeignLocation": 0,
+   "foreignStateTerritory": null,
+   "country": null,
+   "countryCode": null
+  }
+ },
+ "phone": "000-000-0000",
+ "flags": "",
+ "formerNames": [],
+ "filings": {
+  "recent": {
+   "accessionNumber": [
+    "0000900004-26-000011",
+    "0000900004-26-000004",
+    "0000900004-22-000009"
+   ],
+   "filingDate": [
+    "2026-11-13",
+    "2026-05-14",
+    "2022-11-14"
+   ],
+   "reportDate": [
+    "2026-09-30",
+    "2026-03-31",
+    "2022-09-30"
+   ],
+   "acceptanceDateTime": [
+    "2026-11-13T21:02:44.000Z",
+    "2026-05-14T20:11:09.000Z",
+    "2022-11-14T19:40:51.000Z"
+   ],
+   "act": [
+    "34",
+    "34",
+    "34"
+   ],
+   "form": [
+    "13F-HR",
+    "13F-NT",
+    "13F-HR"
+   ],
+   "fileNumber": [
+    "028-00000",
+    "028-00000",
+    "028-00000"
+   ],
+   "filmNumber": [
+    "26000000",
+    "26000000",
+    "26000000"
+   ],
+   "items": [
+    "",
+    "",
+    ""
+   ],
+   "core_type": [
+    "13F-HR",
+    "13F-NT",
+    "13F-HR"
+   ],
+   "size": [
+    40000,
+    40000,
+    40000
+   ],
+   "isXBRL": [
+    0,
+    0,
+    0
+   ],
+   "isInlineXBRL": [
+    0,
+    0,
+    0
+   ],
+   "primaryDocument": [
+    "xslForm13F_X02/primary_doc.xml",
+    "xslForm13F_X02/primary_doc.xml",
+    "xslForm13F_X01/primary_doc.xml"
+   ],
+   "primaryDocDescription": [
+    "13F-HR",
+    "13F-NT",
+    "13F-HR"
+   ]
+  },
+  "files": []
+ }
+}

@@ -1,10 +1,21 @@
 {
- "about": "Three fictitious companies' submissions and the ticker map, written by hand in the layout EDGAR's JSON uses (its keys, columns and value formats), for the tests and sample data. The companies, CIKs, tickers and accession numbers are invented: no CIK this high has been assigned. tools/record.py records real responses in the same layout.",
+ "about": "Five fictitious companies' submissions, one's XBRL company facts, a manager's 13F information tables, an issuer's 8-K dividend exhibits and the ticker map, written by hand in EDGAR's layouts (its keys, columns, elements and value formats), for the tests and sample data. The companies, CIKs, tickers, CUSIPs, FIGIs and accession numbers are invented: no CIK this high has been assigned. tools/record.py records real responses in the same layout.",
  "answers": {
   "https://data.sec.gov/submissions/CIK0900000001.json": "CIK0900000001.json",
   "https://data.sec.gov/submissions/CIK0900000001-submissions-001.json": "CIK0900000001-submissions-001.json",
   "https://data.sec.gov/submissions/CIK0900000002.json": "CIK0900000002.json",
   "https://data.sec.gov/submissions/CIK0900000003.json": "CIK0900000003.json",
-  "https://www.sec.gov/files/company_tickers.json": "company_tickers.json"
+  "https://www.sec.gov/files/company_tickers.json": "company_tickers.json",
+  "https://data.sec.gov/submissions/CIK0900000004.json": "CIK0900000004.json",
+  "https://data.sec.gov/submissions/CIK0900000005.json": "CIK0900000005.json",
+  "https://data.sec.gov/api/xbrl/companyfacts/CIK0900000001.json": "companyfacts-CIK0900000001.json",
+  "https://www.sec.gov/Archives/edgar/data/900000004/000090000426000011/index.json": "index-0000900004-26-000011.json",
+  "https://www.sec.gov/Archives/edgar/data/900000004/000090000426000011/tailspin-13f-2026q3.xml": "tailspin-13f-2026q3.xml",
+  "https://www.sec.gov/Archives/edgar/data/900000004/000090000422000009/index.json": "index-0000900004-22-000009.json",
+  "https://www.sec.gov/Archives/edgar/data/900000004/000090000422000009/infotable.xml": "tailspin-13f-2022q3.xml",
+  "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000031/index.json": "index-0000900005-26-000031.json",
+  "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000031/lw-ex991_20261021.htm": "lw-ex991_20261021.htm",
+  "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000019/index.json": "index-0000900005-26-000019.json",
+  "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000019/lw-ex991_20260721.htm": "lw-ex991_20260721.htm"
  }
 }

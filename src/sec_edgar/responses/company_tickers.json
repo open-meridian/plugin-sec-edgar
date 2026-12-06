@@ -13,5 +13,10 @@
   "cik_str": 900000003,
   "ticker": "ZZFB",
   "title": "Fabrikam Energy Co"
+ },
+ "3": {
+  "cik_str": 900000005,
+  "ticker": "ZZLW-B",
+  "title": "Litware Inc"
  }
 }

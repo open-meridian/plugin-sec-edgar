@@ -62,8 +62,15 @@ def _ns(moment: datetime) -> int:
 
 def name_of(path: str) -> str:
     """A short name for what an address asks: `CIK0000320193`,
-    `CIK0000320193-submissions-001` or `company-tickers`."""
-    leaf = path.rsplit("/", 1)[-1].removesuffix(".json")
+    `CIK0000320193-submissions-001`, `company-tickers`,
+    `companyfacts-CIK0000320193`, or a filing's document by its accession
+    number, `000119312526463399-index`."""
+    parts = path.split("/")
+    leaf = parts[-1].removesuffix(".json")
+    if "companyfacts" in parts:
+        leaf = f"companyfacts-{leaf}"
+    elif "Archives" in parts and len(parts) >= 3:
+        leaf = f"{parts[-2]}-{leaf}"
     return re.sub(r"[^A-Za-z0-9-]", "-", leaf.replace("_", "-"))[:60] or "answer"
 
 

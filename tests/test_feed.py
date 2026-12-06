@@ -8,6 +8,7 @@ import json
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from meridian.operations import as_decimal
 from meridian.plugin.v1 import operations_pb2 as ops
 from meridian.receive import Heard
 
@@ -19,12 +20,15 @@ from conftest import (
     AT,
     CONTOSO,
     FABRIKAM,
+    FACT,
+    FACTS,
     FILINGS,
     NORTHWIND,
     Arriving,
     feed,
     lake,
     sent,
+    sent_rows,
     want,
 )
 
@@ -291,3 +295,138 @@ def test_a_real_submissions_response_reads_whole_and_in_utc() -> None:
     assert late.accepted_ns == _ns(datetime(2026, 11, 19, 18, 30, 21, tzinfo=NEW_YORK))
     assert earlier.accepted_ns == _ns(datetime(2026, 11, 16, 16, 49, 16, tzinfo=NEW_YORK))
     assert (late.filed, earlier.filed) == (date(2026, 11, 19), date(2026, 11, 16))
+
+
+# ── edgar_facts ─────────────────────────────────────────────────────────
+
+REVENUES = f"{NORTHWIND}:us-gaap:Revenues:USD:2025-07-01:2025-09-30"
+NET_INCOME = f"{NORTHWIND}:us-gaap:NetIncomeLoss:USD:2025-01-01:2025-12-31"
+
+
+def facts_of(recorder: object) -> list[ops.ReportedFact]:
+    return sent_rows(recorder, "RecordReportedFacts")  # type: ignore[arg-type]
+
+
+async def test_a_watched_companys_facts_follow_its_periodic_report(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[NORTHWIND])
+    await work.check()
+    facts = facts_of(recorder)
+    # Five facts and a sixth occurrence: the unit EDGAR states in square feet
+    # is not recorded, but counted.
+    assert len(facts) == 6
+    assert work.status.unread_units == 1
+    assert {f.meta.source.dataset for f in facts} == {FACTS}
+    assert all(
+        [(s.entity_id, s.role) for s in f.meta.subjects]
+        == [("ENT-NORTHWIND", ops.SUBJECT_ROLE_FILER)]
+        for f in facts
+    )
+    # Read once: a second check finds no new 10-K or 10-Q, and asks no facts.
+    await work.check()
+    asked = [u for u in work.api.asked if "companyfacts" in u]  # type: ignore[attr-defined]
+    assert asked == [DATA + "/api/xbrl/companyfacts/CIK0900000001.json"]
+
+
+async def test_a_fact_restated_is_its_next_version_naming_its_filing(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[NORTHWIND]).check()
+    revenues = [f for f in facts_of(recorder) if f.meta.row_key == REVENUES]
+    # In filed order: the 10-Q of 2025 first, then the 10-Q of 2026 restating it.
+    assert [f.filing.accession_number for f in revenues] == [
+        "0000900000-25-000044", "0000900000-26-000038"
+    ]  # fmt: skip
+    assert [f.filing.form for f in revenues] == ["10-Q", "10-Q"]
+    assert [as_decimal(f.amount.amount) for f in revenues] == [126_400_000, 125_000_000]
+    assert {f.amount.currency_code for f in revenues} == {"USD"}
+    first = revenues[0]
+    assert first.concept == "us-gaap:Revenues"
+    assert (first.period_start, first.period_end) == ("2025-07-01", "2025-09-30")
+    # Published as filed: the day's start in New York.
+    filed = _ns(datetime(2025, 11, 6, tzinfo=NEW_YORK))
+    assert [(t.kind, t.at_ns) for t in first.meta.source_times] == [
+        (ops.SOURCE_TIME_KIND_PUBLISHED, filed)
+    ]
+    assert first.meta.raw.key.endswith("-companyfacts-CIK0900000001.json.gz")
+
+
+async def test_a_fact_repeated_is_still_a_version(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[NORTHWIND])
+    await work.check()
+    repeated = [f for f in facts_of(recorder) if f.meta.row_key == NET_INCOME]
+    assert [f.filing.accession_number for f in repeated] == [
+        "0000900000-26-000012", "0000900000-26-000038"
+    ]  # fmt: skip
+    assert repeated[0].amount == repeated[1].amount
+    # Four keys recorded; the restatement and the repeat each a next version.
+    counts = work.wants.sent_to("edgar_facts")
+    assert (counts.recorded, counts.restated, counts.unchanged) == (4, 2, 0)
+
+
+async def test_each_unit_as_its_value(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[NORTHWIND]).check()
+    held = {f.concept: f for f in facts_of(recorder)}
+    eps = held["us-gaap:EarningsPerShareBasic"]
+    # A currency per share is an amount in that currency, never a UnitValue.
+    assert eps.HasField("amount") and not eps.HasField("value")
+    assert str(as_decimal(eps.amount.amount)) == "0.42"
+    assert eps.amount.currency_code == "USD"
+    assert (
+        eps.meta.row_key
+        == f"{NORTHWIND}:us-gaap:EarningsPerShareBasic:USD/shares:2026-07-01:2026-09-30"
+    )
+    shares = held["dei:EntityCommonStockSharesOutstanding"]
+    assert shares.value.unit == ops.VALUE_UNIT_SHARES
+    assert as_decimal(shares.value.value) == 52_000_000
+    assert shares.period_start == "" and shares.period_end == "2026-10-31"
+    assert "us-gaap:AreaOfRealEstateProperty" not in held
+
+
+def test_units_read_and_not_read() -> None:
+    from sec_edgar.facts import unit_of
+
+    assert unit_of("USD") == ("amount", "USD")
+    assert unit_of("EUR/shares") == ("amount", "EUR")
+    assert unit_of("shares") == ("value", ops.VALUE_UNIT_SHARES)
+    assert unit_of("pure") == ("value", ops.VALUE_UNIT_RATIO)
+    assert unit_of("sqft") is None and unit_of("USD/EUR") is None and unit_of("usd") is None
+
+
+async def test_a_companys_facts_are_read_when_wanted(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(
+        want("w-facts", ["ENT-NORTHWIND", "ENT-CONTOSO"], dataset=FACTS, data_type=FACT)
+    )
+    assert len(facts_of(recorder)) == 6
+    assert {p.want_id for p in recorder.on("RecordReportedFacts")} == {"w-facts"}
+    assert not sent(recorder), "no filing was asked for"
+    # Contoso reports no XBRL facts EDGAR holds; a day before 2009 is beyond them.
+    await work.on_observations_wanted(
+        want("w-old", ["ENT-NORTHWIND"], dataset=FACTS, data_type=FACT, day="2008-06-02")
+    )
+    declined = {
+        (d.want_id, s.entity_id): d.reason for d in recorder.on("DeclineWant") for s in d.subjects
+    }
+    assert declined == {
+        ("w-facts", "ENT-CONTOSO"): ops.UNANSWERED_REASON_SOURCE_SILENT,
+        ("w-old", "ENT-NORTHWIND"): ops.UNANSWERED_REASON_BEYOND_HISTORY,
+    }
+    # A day: the facts filed that day alone.
+    await work.on_observations_wanted(
+        want("w-day", ["ENT-NORTHWIND"], dataset=FACTS, data_type=FACT, day="2026-02-26")
+    )
+    day = [f for p in recorder.on("RecordReportedFacts") if p.want_id == "w-day" for f in p.facts]
+    assert {f.filing.accession_number for f in day} == {"0000900000-26-000012"} and len(day) == 1
+
+
+def test_a_long_concept_keeps_its_period_in_the_key() -> None:
+    from sec_edgar.facts import row_key
+
+    concept = "us-gaap:" + "A" * 140
+    key = row_key(NORTHWIND, concept, "USD", "2025-01-01", "2025-12-31")
+    assert len(key) <= 128 and key.endswith(":USD:2025-01-01:2025-12-31")
+    other = row_key(NORTHWIND, concept + "B", "USD", "2025-01-01", "2025-12-31")
+    assert key != other
