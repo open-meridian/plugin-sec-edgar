@@ -14,8 +14,8 @@
   "https://www.sec.gov/Archives/edgar/data/900000004/000090000422000009/index.json": "index-0000900004-22-000009.json",
   "https://www.sec.gov/Archives/edgar/data/900000004/000090000422000009/infotable.xml": "tailspin-13f-2022q3.xml",
   "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000031/index.json": "index-0000900005-26-000031.json",
-  "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000031/lw-ex991_20261021.htm": "lw-ex991_20261021.htm",
+  "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000031/lw-ex991_20261021.htm": "exhibit-0000900005-26-000031.txt",
   "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000019/index.json": "index-0000900005-26-000019.json",
-  "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000019/lw-ex991_20260721.htm": "lw-ex991_20260721.htm"
+  "https://www.sec.gov/Archives/edgar/data/900000005/000090000526000019/lw-ex991_20260721.htm": "exhibit-0000900005-26-000019.txt"
  }
 }

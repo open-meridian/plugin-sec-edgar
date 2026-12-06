@@ -36,7 +36,7 @@ where = ["src"]
 # The pages' templates and the responses committed for sample data and the
 # tests, installed beside the code that reads them.
 [tool.setuptools.package-data]
-sec_edgar = ["templates/*.html", "responses/*.json", "responses/*.xml", "responses/*.htm"]
+sec_edgar = ["templates/*.html", "responses/*.json", "responses/*.xml", "responses/*.txt"]
 
 # What this plugin says about itself, which `meridian plugin upload` sends and
 # a deployment admin approves before it runs (W8). Declarations, not grants.

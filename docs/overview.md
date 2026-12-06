@@ -6,11 +6,9 @@ EDGAR's public data. It is for anyone at your firm who reads filings: a
 research page, a calendar of reports, an agent following a company's
 disclosures or a manager's holdings.
 
-## What it records
+## Filings
 
-Four datasets.
-
-**`edgar_filings`**: one row per filing, as EDGAR lists it:
+`edgar_filings`: one row per filing, as EDGAR lists it:
 
 - the company that filed it, found in your deployment by its Central Index
   Key (CIK), SEC's number for every filer;
@@ -21,7 +19,9 @@ Four datasets.
 - the date it was filed, the period it reports on, and an 8-K's items;
 - when EDGAR accepted it, as the time it was published.
 
-**`edgar_facts`**: each value a company has reported in XBRL, such as
+## Reported facts
+
+`edgar_facts`: each value a company has reported in XBRL, such as
 revenue for a quarter or shares outstanding on a date, with its concept
 (`us-gaap:Revenues`), its period and the filing that reported it. An amount
 of money is recorded in its currency, a per-share figure as an amount per
@@ -29,21 +29,26 @@ share, a count of shares or a ratio as a value. When a later filing reports
 the same concept for the same period again, changed or not, it is recorded
 as the next version of that row, naming the later filing.
 
-**`edgar_13f`**: each Form 13F a fund manager files: one report for the
+## 13F holdings
+
+`edgar_13f`: each Form 13F a fund manager files: one report for the
 quarter, marked complete when it lists every holding, and one holding per
 security, with its shares (or principal, for a bond) and its value in
 dollars. A security listed on several rows of the filing is added up into
 one holding. Each security is found in your deployment by the identifier the
 filing gives it.
 
-**`edgar_dividends`**: a cash dividend an issuer declares in a press release
+## Dividends
+
+`edgar_dividends`: a cash dividend an issuer declares in a press release
 filed with an 8-K, recorded only where one paragraph states the amount per
 share in dollars and all four dates: declared, ex-dividend, record and
 payment. No date is guessed. Each row names the rule that read it,
 `edgar_8k_dividend`, version 1.
 
-Each row names the response from EDGAR it was read from, kept in the
-plugin's storage, so any row can be traced to what SEC answered.
+Every row of the four datasets names the response from EDGAR it was read
+from, kept in the plugin's storage, so any row can be traced to what SEC
+answered.
 
 ## How it decides what to read
 
