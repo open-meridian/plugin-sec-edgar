@@ -38,19 +38,19 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import meridian
 from meridian.errors import CallFailed
-from meridian.operations import Filing, Money, ReportedFact, UnitValue
+from meridian.operations import Filing, Holding, Money, ReportedFact, UnitValue
 from meridian.plugin.v1 import operations_pb2 as ops
 from meridian.roles import Latency, data
 from meridian.roles.data import filings
 
-from . import edgar, facts
+from . import edgar, facts, holdings
 from .declared import DAY_TIME_ZONE, FACTS, FILINGS, FIRST_DAYS, HOLDINGS, KEYS, TYPES
 from .raw import RawStore
 
@@ -72,6 +72,8 @@ MOST_FACTS = 50_000
 #: The reports after which a watched company's facts are read again; an
 #: amendment (`/A`) is its form's.
 PERIODIC = ("10-K", "10-Q", "20-F", "40-F")
+#: A manager's report of its holdings with an information table.
+THIRTEEN_F = "13F-HR"
 
 
 def _ns(moment: datetime) -> int:
@@ -269,8 +271,10 @@ class Status:
     #: name: its calls and its last error.
     calls: dict[str, int] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
-    #: What was read and not recorded since start: facts in a unit not read.
+    #: What was read and not recorded since start: facts in a unit not read,
+    #: and 13F rows for a put or a call.
     unread_units: int = 0
+    put_call_rows: int = 0
 
 
 class Failed(Exception):  # noqa: N818 - what an answer was
@@ -325,6 +329,10 @@ class Feed(data.Role):
         self._tickers_at: datetime | None = None
         #: How many more rows the want being answered may be sent.
         self._budget = MOST_FACTS
+        #: Each security resolved, by the identifier a 13F names it with; and
+        #: each identifier reported missing in this process.
+        self._securities: dict[tuple[str, str], str] = {}
+        self._missed: set[tuple[str, str]] = set()
 
     def use(self, api: edgar.Api, watchlist: Sequence[str], waiting: str) -> None:
         """Read from `api` from now on, keeping `watchlist` current: the
@@ -556,6 +564,9 @@ class Feed(data.Role):
             fresh = [f for f in read.filings if f.accession not in self.sent]
             if any(_base(f.form) in PERIODIC for f in fresh) and self.keeps(FACTS, found):
                 errors.extend(await self._push(found, self._record_facts(found, read)))
+            reports = [f for f in fresh if _base(f.form) == THIRTEEN_F]
+            if reports and self.keeps(HOLDINGS, found):
+                errors.extend(await self._push(found, self._record_13f(found, read, reports)))
             if not self.keeps(FILINGS, found):
                 self.sent.update(f.accession for f in fresh)
                 continue
@@ -655,7 +666,11 @@ class Feed(data.Role):
             return {s: "not_covered" for s in subjects}
         if self.waiting:
             return {s: "not_entitled" for s in subjects}
-        record = {FILINGS: self._record_company, FACTS: self._wanted_facts}.get(key)
+        record = {
+            FILINGS: self._record_company,
+            FACTS: self._wanted_facts,
+            HOLDINGS: self._wanted_13f,
+        }.get(key)
         if record is None:
             return {s: "not_covered" for s in subjects}
         self._budget = MOST_FACTS
@@ -776,22 +791,31 @@ class Feed(data.Role):
             return False
         return not (want.valid_until_ns and each.accepted_ns >= want.valid_until_ns)
 
-    async def _record_company(self, want: ops.ObservationsWantedEvent, cik: str) -> str:
-        """Record a company's filings that a want asks for, against it; the
-        reason it is declined, or empty where a filing was recorded."""
+    async def _chosen(
+        self,
+        want: ops.ObservationsWantedEvent,
+        cik: str,
+        first_day: date = FIRST_DAY,
+        forms: Callable[[str], bool] = lambda _: True,
+    ) -> tuple[Submissions, list[tuple[Stated, str]]] | str:
+        """A company's submissions and the filings of `forms` a want asks for,
+        each with the answer it was read from -- the latest alone where it
+        asks for the latest, reading older pages where its range reaches
+        back -- or the reason it is declined."""
         try:
             read, key = await self.submissions(cik)
         except Failed as failed:
             log.warning("want %s: CIK %s not read: %s", want.want_id, cik, failed)
             return "source_silent"
         window = self._window(want)
+        listed = [f for f in read.filings if forms(f.form)]
         if window is None:
-            chosen = [(read.filings[0], key)] if read.filings else []
+            chosen = [(listed[0], key)] if listed else []
         else:
             start, end = window
-            if end < FIRST_DAY:
+            if end < first_day:
                 return "beyond_history"
-            chosen = [(f, key) for f in read.filings if self._asked(want, f)]
+            chosen = [(f, key) for f in listed if self._asked(want, f)]
             oldest_recent = read.filings[-1].filed if read.filings else date.max
             if start < oldest_recent:
                 for page in read.pages:
@@ -802,13 +826,24 @@ class Feed(data.Role):
                     except Failed as failed:
                         log.warning("want %s: %s not read: %s", want.want_id, page.name, failed)
                         continue
-                    chosen.extend((f, page_key) for f in stated if self._asked(want, f))
+                    chosen.extend(
+                        (f, page_key) for f in stated if forms(f.form) and self._asked(want, f)
+                    )
         if not chosen:
             first = min([p.first for p in read.pages] + [f.filed for f in read.filings[-1:]],
                         default=None)  # fmt: skip
             if window is not None and first is not None and window[1] < first:
                 return "beyond_history"
             return "source_silent"
+        return read, chosen
+
+    async def _record_company(self, want: ops.ObservationsWantedEvent, cik: str) -> str:
+        """Record a company's filings that a want asks for, against it; the
+        reason it is declined, or empty where a filing was recorded."""
+        found = await self._chosen(want, cik)
+        if isinstance(found, str):
+            return found
+        read, chosen = found
         rows: list[Filing] = []
         by_key: dict[str, list[Stated]] = {}
         for each, held in chosen[:MOST_FILINGS]:
@@ -817,3 +852,130 @@ class Feed(data.Role):
             rows.extend(await self.convert(read, stated, held))
         await self.record(rows, want.want_id)
         return ""
+
+    # ── edgar_13f ───────────────────────────────────────────────────────
+
+    async def _wanted_13f(self, want: ops.ObservationsWantedEvent, cik: str) -> str:
+        """Record a manager's 13Fs that a want asks for; the reason it is
+        declined, or empty where a report was recorded."""
+        found = await self._chosen(
+            want, cik, FIRST_DAYS[HOLDINGS], lambda form: _base(form) == THIRTEEN_F
+        )
+        if isinstance(found, str):
+            return found
+        read, chosen = found
+        try:
+            sent = await self._record_13f(cik, read, [f for f, _ in chosen], want.want_id)
+        except Failed as failed:
+            log.warning("want %s: CIK %s's 13F not read: %s", want.want_id, cik, failed)
+            return "source_silent"
+        return "" if sent else "source_silent"
+
+    async def _record_13f(
+        self, cik: str, read: Submissions, stated: Sequence[Stated], want_id: str = ""
+    ) -> int:
+        """Record each 13F's report and holdings, against `want_id` where they
+        answer one; how many reports."""
+        sent = 0
+        for each in stated:
+            if await self._report(cik, read, each, want_id):
+                sent += 1
+        return sent
+
+    async def _report(self, cik: str, read: Submissions, each: Stated, want_id: str) -> bool:
+        """One 13F recorded: its report and a holding per security; False
+        where it states no period or lists no information table."""
+        index, _ = await self.fetch(
+            edgar.WWW + edgar.filing_path(cik, each.accession), DOCUMENTS_SOURCE
+        )
+        name = holdings.table_of(index.json())
+        if not name or not each.report:
+            log.info("CIK %s: 13F %s lists no information table or period", cik, each.accession)
+            return False
+        table, key = await self.fetch(
+            edgar.WWW + edgar.filing_path(cik, each.accession, name), DOCUMENTS_SOURCE
+        )
+        primary: bytes | None = None
+        if each.form.strip().upper().endswith("/A"):
+            try:
+                doc, _ = await self.fetch(
+                    edgar.WWW + edgar.filing_path(cik, each.accession, holdings.PRIMARY),
+                    DOCUMENTS_SOURCE,
+                )
+                primary = doc.body
+            except Absent:
+                primary = None
+        try:
+            rows = holdings.table_rows(table.body)
+        except ValueError as unread:
+            log.warning("CIK %s: 13F %s's table not read: %s", cik, each.accession, unread)
+            return False
+        held, options = holdings.held_of(rows, each.filed)
+        self.status.put_call_rows += options
+        holder = await self.filer_id(read)
+        first, _ = self.raw.first(f"13f:{each.accession}", f"{each.filed:%Y-%m}", key)
+        self.raw.save_firsts()
+        report = filings.holdings_report(
+            holder,
+            filings.ref(each.accession, each.form),
+            "form_13f",
+            each.report,
+            dataset=self.wants.dataset(HOLDINGS),
+            complete=holdings.complete_of(each.form, primary),
+            valid_from_ns=each.accepted_ns,
+            published_ns=each.accepted_ns,
+            raw=self.plugin.raw_record(first),
+            unconverted=(
+                [] if holder else [ops.AsReported(scheme=filings.CIK, code=cik, text=read.name)]
+            ),
+        )
+        lines: list[Holding] = []
+        for row in held:
+            security = await self._security(row)
+            line = filings.holding(
+                report,
+                security,
+                security or f"row{row.position}",
+                shares=row.amount if row.kind != "PRN" else None,
+                market_value=Money(row.value, "USD"),
+                unconverted=(
+                    [] if security else [ops.AsReported(text=f"{row.issuer}, {row.title}")]
+                ),
+            )
+            if row.kind == "PRN":
+                line = replace(
+                    line, quantity=UnitValue(value=row.amount, unit=ops.VALUE_UNIT_PRINCIPAL)
+                )
+            lines.append(line)
+        await self.wants.record("holdings_reports", [report], HOLDINGS, want_id)
+        if lines:
+            await self.wants.record("holdings", lines, HOLDINGS, want_id)
+        return True
+
+    async def _security(self, row: holdings.Row) -> str:
+        """The deployment's record for a 13F's security: by its FIGI where the
+        row states one, else by its CUSIP as a key; empty where none holds
+        it, reported missing once, and never minted."""
+        named = ("figi", row.figi) if row.figi else (filings.CUSIP, row.cusip)
+        if not named[1]:
+            return ""
+        if named in self._securities:
+            return self._securities[named]
+        identifier = ops.Identifier(scheme=named[0], value=named[1])
+        found, reason = "", ops.MISS_REASON_NOT_FOUND
+        try:
+            answer = await self.resolve_identifier(identifiers=[identifier])
+            if answer.found:
+                found = answer.instrument_id
+            elif answer.miss_reason:
+                reason = answer.miss_reason
+        except CallFailed as failed:
+            log.info("%s %s not resolved: %s", named[0], named[1], failed)
+        if found:
+            self._securities[named] = found
+        elif named not in self._missed:
+            self._missed.add(named)
+            await self.report_missing_instrument(
+                source=SOURCE, identifiers=[identifier], as_of_ns=_ns(self.now()), reason=reason
+            )
+        return found

@@ -23,7 +23,11 @@ from conftest import (
     FACT,
     FACTS,
     FILINGS,
+    HOLDINGS,
     NORTHWIND,
+    REPORT,
+    TAILSPIN,
+    UNHELD_CUSIP,
     Arriving,
     feed,
     lake,
@@ -430,3 +434,141 @@ def test_a_long_concept_keeps_its_period_in_the_key() -> None:
     assert len(key) <= 128 and key.endswith(":USD:2025-01-01:2025-12-31")
     other = row_key(NORTHWIND, concept + "B", "USD", "2025-01-01", "2025-12-31")
     assert key != other
+
+
+# ── edgar_13f ───────────────────────────────────────────────────────────
+
+Q3_2026 = "0000900004-26-000011"
+Q3_2022 = "0000900004-22-000009"
+
+
+def reports_of(recorder: object) -> list[ops.HoldingsReport]:
+    return sent_rows(recorder, "RecordHoldingsReports")  # type: ignore[arg-type]
+
+
+def holdings_of(recorder: object, accession: str = Q3_2026) -> dict[str, ops.Holding]:
+    rows = sent_rows(recorder, "RecordHoldings")  # type: ignore[arg-type]
+    return {h.meta.row_key.split(":", 1)[1]: h for h in rows if h.report_row_key == accession}
+
+
+async def test_a_watched_managers_13f_is_one_complete_report(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[TAILSPIN])
+    await work.check()
+    reports = {r.meta.row_key: r for r in reports_of(recorder)}
+    # Its two 13F-HRs; the 13F-NT holds no table, so its filing row alone.
+    assert set(reports) == {Q3_2026, Q3_2022}
+    report = reports[Q3_2026]
+    assert report.kind == ops.HOLDINGS_REPORT_KIND_FORM_13F and report.complete
+    assert report.report_date == "2026-09-30"
+    assert (report.filing.accession_number, report.filing.form) == (Q3_2026, "13F-HR")
+    assert report.meta.source.dataset == HOLDINGS
+    assert [(s.entity_id, s.role) for s in report.meta.subjects] == [
+        ("ENT-TAILSPIN", ops.SUBJECT_ROLE_HOLDER)
+    ]
+    assert report.meta.raw.key.endswith(
+        f"-{Q3_2026.replace('-', '')}-tailspin-13f-2026q3-xml.json.gz"
+    )
+    assert "0000900004-26-000004" in {f.filing.accession_number for f in sent(recorder)}
+    # Read once: a second check reads no table again.
+    await work.check()
+    tables = [u for u in work.api.asked if u.endswith(".xml")]  # type: ignore[attr-defined]
+    assert len(tables) == 2
+
+
+async def test_one_holding_per_security_its_rows_summed(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[TAILSPIN])
+    await work.check()
+    held = holdings_of(recorder)
+    # Alpine on two rows (by other manager): one holding, shares and value summed.
+    alpine = held["INS-ALPINE"]
+    assert alpine.report_row_key == Q3_2026
+    assert [(s.entity_id, s.role) for s in alpine.meta.subjects] == [
+        ("ENT-TAILSPIN", ops.SUBJECT_ROLE_HOLDER), ("INS-ALPINE", ops.SUBJECT_ROLE_HELD)
+    ]  # fmt: skip
+    assert alpine.quantity.unit == ops.VALUE_UNIT_SHARES
+    assert as_decimal(alpine.quantity.value) == 30_000
+    assert as_decimal(alpine.market_value.amount) == 1_500_000
+    assert alpine.market_value.currency_code == "USD"
+    # A note held in principal.
+    note = held["INS-BLUEYONDER-NOTE"]
+    assert note.quantity.unit == ops.VALUE_UNIT_PRINCIPAL
+    assert as_decimal(note.quantity.value) == 1_000_000
+    # The put row is not recorded, and counted; the FIGI row resolved by its FIGI.
+    assert set(held) == {"INS-ALPINE", "INS-BLUEYONDER-NOTE", "INS-CONTOSO", "row6"}
+    assert work.status.put_call_rows == 1
+    asked = [[(i.scheme, i.value) for i in p.identifiers] for p in recorder.on("ResolveIdentifier")]
+    assert [("figi", "BBG00000CT01")] in asked
+    assert [("cusip", "000000CT3")] not in asked
+
+
+async def test_a_value_before_2023_is_in_thousands(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[TAILSPIN]).check()
+    alpine = holdings_of(recorder, Q3_2022)["INS-ALPINE"]
+    assert as_decimal(alpine.market_value.amount) == 1_200_000
+
+
+async def test_a_cusip_is_used_as_a_key_and_never_sent(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[TAILSPIN]).check()
+    asked = [[(i.scheme, i.value) for i in p.identifiers] for p in recorder.on("ResolveIdentifier")]
+    assert [("cusip", UNHELD_CUSIP)] in asked
+    unheld = holdings_of(recorder)["row6"]
+    assert [(s.entity_id, s.role) for s in unheld.meta.subjects] == [
+        ("ENT-TAILSPIN", ops.SUBJECT_ROLE_HOLDER)
+    ]
+    assert [(u.scheme, u.code, u.text) for u in unheld.meta.unconverted] == [
+        ("", "", "WIDE WORLD IMPORTERS INC, CL A")
+    ]
+    # No CUSIP anywhere in a sent report or holding.
+    cusips = (b"000000AS1", b"000000BY7", b"000000CT3", UNHELD_CUSIP.encode())
+    for row in (*reports_of(recorder), *sent_rows(recorder, "RecordHoldings")):
+        assert not any(c in row.SerializeToString() for c in cusips)
+    (missed,) = [
+        m for m in recorder.on("ReportMissingInstrument") if m.identifiers[0].scheme == "cusip"
+    ]
+    assert [(i.scheme, i.value) for i in missed.identifiers] == [("cusip", UNHELD_CUSIP)]
+
+
+async def test_a_managers_13f_is_read_when_wanted(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(
+        want("w-13f", ["ENT-TAILSPIN", "ENT-CONTOSO"], dataset=HOLDINGS, data_type=REPORT)
+    )
+    # The latest alone.
+    assert [r.meta.row_key for r in reports_of(recorder)] == [Q3_2026]
+    assert {p.want_id for p in recorder.on("RecordHoldings")} == {"w-13f"}
+    await work.on_observations_wanted(
+        want("w-2022", ["ENT-TAILSPIN"], dataset=HOLDINGS, data_type=REPORT, day="2022-11-14")
+    )
+    assert reports_of(recorder)[-1].meta.row_key == Q3_2022
+    await work.on_observations_wanted(
+        want("w-old", ["ENT-TAILSPIN"], dataset=HOLDINGS, data_type=REPORT, day="2012-02-14")
+    )
+    declined = {
+        (d.want_id, s.entity_id): d.reason for d in recorder.on("DeclineWant") for s in d.subjects
+    }
+    assert declined == {
+        ("w-13f", "ENT-CONTOSO"): ops.UNANSWERED_REASON_SOURCE_SILENT,
+        ("w-old", "ENT-TAILSPIN"): ops.UNANSWERED_REASON_BEYOND_HISTORY,
+    }
+
+
+def test_an_amendment_is_complete_only_as_a_restatement() -> None:
+    from sec_edgar.holdings import complete_of
+
+    def doc(kind: str) -> bytes:
+        return (
+            '<edgarSubmission xmlns="http://www.sec.gov/edgar/thirteenffiler"><formData>'
+            "<coverPage><isAmendment>Y</isAmendment><amendmentInfo>"
+            f"<amendmentType>{kind}</amendmentType></amendmentInfo></coverPage>"
+            "</formData></edgarSubmission>"
+        ).encode()
+
+    assert complete_of("13F-HR", None)
+    assert complete_of("13F-HR/A", doc("RESTATEMENT"))
+    assert not complete_of("13F-HR/A", doc("NEW HOLDINGS"))
+    assert not complete_of("13F-HR/A", None)
