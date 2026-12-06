@@ -301,8 +301,9 @@ class Status:
     #: name: its calls and its last error.
     calls: dict[str, int] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
-    #: What was read and not recorded since start: facts in a unit not read,
-    #: and 13F rows for a put or a call.
+    #: What was read and not recorded since start, each document counted
+    #: once however often read: facts in a unit not read, and 13F rows for a
+    #: put or a call.
     unread_units: int = 0
     put_call_rows: int = 0
     #: 8-K exhibits read that mention a dividend and state none by the rule.
@@ -367,6 +368,9 @@ class Feed(data.Role):
         self._missed: set[tuple[str, str]] = set()
         #: Each wanted security's code, by its record, once found.
         self._codes: dict[str, str] = {}
+        #: Per status counter, each document's count of what it held and was
+        #: not recorded; the counter is their sum.
+        self._not_recorded: dict[str, dict[str, int]] = {}
 
     def use(self, api: edgar.Api, watchlist: Sequence[str], waiting: str) -> None:
         """Read from `api` from now on, keeping `watchlist` current: the
@@ -746,6 +750,13 @@ class Feed(data.Role):
             return "source_silent"
         return "" if sent else "source_silent"
 
+    def _count(self, counter: str, document: str, held: int) -> None:
+        """Count what a document held and was not recorded, once: a document
+        read again replaces its own count."""
+        counts = self._not_recorded.setdefault(counter, {})
+        counts[document] = held
+        setattr(self.status, counter, sum(counts.values()))
+
     async def _record_facts(
         self,
         cik: str,
@@ -758,7 +769,7 @@ class Feed(data.Role):
         fetched, key = await self.fetch(edgar.DATA + edgar.facts_path(cik), FACTS_SOURCE)
         answer = fetched.json()
         stated, unread = facts.stated_facts(answer)
-        self.status.unread_units += unread
+        self._count("unread_units", cik, unread)
         if window is not None:
             stated = [f for f in stated if window[0] <= f.filed <= window[1]]
         if want_id:
@@ -950,7 +961,7 @@ class Feed(data.Role):
             log.warning("CIK %s: 13F %s's table not read: %s", cik, each.accession, unread)
             return False
         held, options = holdings.held_of(rows, each.filed)
-        self.status.put_call_rows += options
+        self._count("put_call_rows", each.accession, options)
         holder = await self.filer_id(read)
         first, _ = self.raw.first(f"13f:{each.accession}", f"{each.filed:%Y-%m}", key)
         self.raw.save_firsts()
@@ -1134,6 +1145,5 @@ class Feed(data.Role):
                     [] if issuer else [ops.AsReported(scheme=filings.CIK, code=cik, text=read.name)]
                 ),
             )
-        if mentioned:
-            self.status.without_terms += 1
+        self._count("without_terms", each.accession, 1 if mentioned else 0)
         return None

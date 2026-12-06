@@ -683,3 +683,27 @@ def test_the_rule_reads_one_paragraph_stating_all_four_dates() -> None:
         )
         is None
     )
+
+
+# ── what was not recorded ───────────────────────────────────────────────
+
+
+async def test_a_document_read_again_is_not_counted_again(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[NORTHWIND, TAILSPIN])
+    await work.check()
+    for again in ("a", "b"):
+        await work.on_observations_wanted(
+            want(f"w-13f-{again}", ["ENT-TAILSPIN"], dataset=HOLDINGS, data_type=REPORT)
+        )
+        await work.on_observations_wanted(
+            want(f"w-fact-{again}", ["ENT-NORTHWIND"], dataset=FACTS, data_type=FACT)
+        )
+        await work.on_observations_wanted(
+            want(f"w-div-{again}", ["INS-LITWARE-B"], dataset=DIVIDENDS, data_type=DIVIDEND,
+                 valid_from_ns=SINCE_JULY, valid_until_ns=UNTIL_NOVEMBER)
+        )  # fmt: skip
+    # Each document's rows not recorded are counted once, however often read.
+    assert work.status.put_call_rows == 1
+    assert work.status.unread_units == 1
+    assert work.status.without_terms == 1
