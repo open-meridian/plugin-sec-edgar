@@ -1,6 +1,8 @@
 """The data suite (meridian.suites), each case EDGAR's filings present
 mapped to the plugin's own conversion of the responses committed with it:
-the filings slice's cases for a filing and its filer, and the role's cases
+the filings slice's cases for a filing and its filer, a fact restated and
+repeated, a complete 13F and a CUSIP used as a key, and a dividend declared;
+and the role's cases
 every data plugin presents -- a filer whose CIK meets two records reported
 missing, a subject declined, a standing want withdrawn,
 its datasets' licences read, and its feed delay.
@@ -8,9 +10,8 @@ its datasets' licences read, and its feed delay.
 A filing is not a price, a rate, a trade, a quote or an outcome: every case
 about one is the SDK's list for a plugin that records
 none (`RATES_NOT_PRESENTED`, but for the filings this version presents), or
-the rates cases, each with why. The filings slice's other kinds -- reported
-facts, holdings, dividends, ratings -- come with their own datasets in later
-versions, so their cases are named here, with why.
+the rates cases, each with why. The filings slice's kinds it does not
+record -- Schedules 13D and 13G, ratings -- are named here, with why.
 
 The cases every suite holds that the SDK answers (a replacement, the
 template catalogue, an event group heard) are the SDK's.
@@ -26,10 +27,26 @@ from meridian.plugin.v1 import operations_pb2 as ops
 from meridian.roles.data.testing import RATES_CASES, RATES_NOT_PRESENTED, feed_delay
 from meridian.suites import ANSWERED_BY_SDK, Recorder, run
 
-from conftest import CONTOSO, FILINGS, companies, feed, want
+from conftest import (
+    CONTOSO,
+    DIVIDEND,
+    DIVIDENDS,
+    FILINGS,
+    NORTHWIND,
+    TAILSPIN,
+    companies,
+    feed,
+    instruments,
+    want,
+)
 
 PRESENTED = (
     "a-filing-recorded",
+    "a-fact-restated",
+    "a-fact-confirmed",
+    "a-complete-holdings-report",
+    "a-cusip-used-as-key",
+    "a-dividend-declared",
     "an-asset-that-does-not-resolve",
     "resolves-a-filer",
     "a-subject-declined",
@@ -37,14 +54,9 @@ PRESENTED = (
     "reads-its-datasets-licences",
     "reports-its-feed-delay",
 )
-#: The filings slice's kinds a later version brings, each its own dataset.
+#: The filings slice's kinds it does not record.
 LATER = {
-    "a-fact-restated": "reported facts come with edgar_facts, a later version",
-    "a-fact-confirmed": "reported facts come with edgar_facts, a later version",
-    "a-complete-holdings-report": "13F holdings come with edgar_13f, a later version",
-    "a-cusip-used-as-key": "13F holdings come with edgar_13f, a later version",
-    "a-stake-crossed": "Schedules 13D and 13G come with edgar_13dg, a later version",
-    "a-dividend-declared": "declared dividends come with edgar_dividends, a later version",
+    "a-stake-crossed": "it records no Schedule 13D or 13G holdings",
     "a-rating-action": "rating actions are another publisher's: each agency's own files",
 }
 NOT_PRESENTED = {
@@ -108,8 +120,38 @@ def producers(tmp: Path) -> dict[str, Callable[[Recorder], Awaitable[None]]]:
         await work.wants.read_licences()
         assert work.wants.licensed == {FILINGS}
 
+    async def facts(recorder: Recorder) -> None:
+        # Northwind, watched, files a 10-Q: its facts are read, one restated
+        # by the 10-Q and one repeated by it, each a version naming its filing.
+        companies(recorder)
+        await feed(tmp, recorder, watchlist=[NORTHWIND]).check()
+        keys = [f.meta.row_key for p in recorder.on("RecordReportedFacts") for f in p.facts]
+        assert len(keys) - len(set(keys)) == 2
+
+    async def thirteen_f(recorder: Recorder) -> None:
+        # Tailspin, a watched manager, files a 13F: one complete report, a
+        # holding per security; one CUSIP no record holds, kept off the row.
+        companies(recorder)
+        instruments(recorder)
+        await feed(tmp, recorder, watchlist=[TAILSPIN]).check()
+
+    async def dividend(recorder: Recorder) -> None:
+        # A reader wants Litware's Class B shares' dividends: its 8-K's
+        # exhibit declares one with all four dates.
+        companies(recorder)
+        instruments(recorder)
+        work = feed(tmp, recorder)
+        asked = want("w-div", ["INS-LITWARE-B"], dataset=DIVIDENDS, data_type=DIVIDEND).message
+        recorder.answer("ObservationsWanted", lambda _: asked)
+        await recorder.hear(work, "ObservationsWanted")
+
     return {
         "a-filing-recorded": eight_k,
+        "a-fact-restated": facts,
+        "a-fact-confirmed": facts,
+        "a-complete-holdings-report": thirteen_f,
+        "a-cusip-used-as-key": thirteen_f,
+        "a-dividend-declared": dividend,
         "resolves-a-filer": eight_k,
         "an-asset-that-does-not-resolve": two_records,
         "reports-its-feed-delay": feed_delay(delayed),

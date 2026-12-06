@@ -17,6 +17,11 @@ before you rely on it.
   endorses a product. This plugin is not affiliated with, endorsed by or
   certified by SEC.
 
+- **CUSIPs are CGS's.** A 13F names each security by its CUSIP, a number
+  licensed by CUSIP Global Services. The plugin uses it only as a key to
+  find the security in your deployment, keeps it only in EDGAR's responses
+  in its own storage, and never puts it on a row.
+
 SEC's own pages on accessing EDGAR data and on its website's policies are on
 [sec.gov](https://www.sec.gov).
 

@@ -1,6 +1,6 @@
-"""SEC EDGAR's filings as an Open Meridian data plugin: each company's
-filings, recorded as `Filing` rows under its filer (contract v28's filings
-slice), in one dataset, `edgar_filings`.
+"""SEC EDGAR as an Open Meridian data plugin: companies' filings, XBRL
+facts, managers' 13F holdings and 8-K dividends, recorded through the
+filings slice in four datasets (declared.py).
 
 It runs its data role class, `Lake` (feed.py's `Feed`, with its lifecycle
 here), with `meridian.run` on the sidecar it is launched beside, declaring

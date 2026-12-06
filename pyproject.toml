@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sec-edgar"
-version = "0.1.0"
-description = "SEC EDGAR's filings, from the SEC's public JSON, into an Open Meridian deployment's lake"
+version = "0.2.0"
+description = "SEC EDGAR's filings, facts, 13F holdings and dividends, from the SEC's public data, into an Open Meridian deployment's lake"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
 # The SDK and nothing else, pinned exactly: the sidecar this runs beside

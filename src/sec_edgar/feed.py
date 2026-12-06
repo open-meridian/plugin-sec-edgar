@@ -1,7 +1,18 @@
-"""SEC EDGAR's filings into the lake: the watchlist's companies' filings
-recorded as they arrive, and any company's recorded when the lake wants
-them, through the SDK's filings helpers
-(`meridian.roles.data.filings`, contract v28).
+"""SEC EDGAR into the lake: the watchlist's companies' filings, facts and
+13F reports recorded as they arrive, and any company's recorded when the
+lake wants them, through the SDK's filings helpers
+(`meridian.roles.data.filings`).
+
+**Four datasets.** `edgar_filings` (below); `edgar_facts`, a company's XBRL
+facts (facts.py), read for a watched company after each new 10-K, 10-Q,
+20-F or 40-F, or when wanted, at most 50,000 to one want; `edgar_13f`, a
+manager's 13F report and its holdings (holdings.py), read for a watched
+manager's new 13F-HR, or when wanted, each security resolved by its FIGI or
+else its CUSIP as a key and never minted, and the CUSIP never put on a row;
+`edgar_dividends`, the cash dividends an 8-K's exhibit 99 declares by the
+rule (dividends.py), only when a security is wanted: its record's one ticker
+or symbol, through SEC's ticker map to its issuer's CIK, then that issuer's
+8-Ks under item 8.01 or 7.01.
 
 **Push.** At start and every few minutes, each company kept current -- the
 `edgar_watchlist` setting's, by CIK or by the ticker SEC maps to one, and a

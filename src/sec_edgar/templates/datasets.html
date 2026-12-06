@@ -2,7 +2,8 @@
     its notices and sections in its order and words, as tabs so the page fits
     one screen, one shown at a time (`?view=`): "Served" (with "Lag" as a
     column, how long after SEC accepted a filing it was recorded, and the
-    role's "Subjects" under it), "Wants", then EDGAR's: "Filers" (each
+    role's "Subjects" under it, and "Not recorded", what each dataset read
+    and did not record), "Wants", then EDGAR's: "Filers" (each
     company read, by CIK, with its tickers, former names and the
     deployment's company record or why none, searched and paged) and
     "Terms". The role's content is drawn here rather than at its blocks for
@@ -29,11 +30,12 @@
 <section class="panel">
 <h2>Served</h2>
 <table class="one-line">
-<thead><tr><th>Dataset</th><th class="wide-only">Data</th><th class="wide-only">Arrives</th><th class="wide-only">Day</th><th>Licence</th><th class="wide-only">Entitled at the vendor</th><th class="num">Recorded</th><th class="num wide-only">Declined</th><th class="wide-only">Last recorded</th><th class="wide-only">Lag</th><th class="more"><span class="visually-hidden">Details</span></th></tr></thead><tbody>
+<thead><tr><th>Dataset</th><th class="wide-only">Data</th><th class="wide-only">Arrives</th><th class="wide-only">Day</th><th>Licence</th><th class="wide-only">Entitled at the vendor</th><th class="num">Recorded</th><th class="num wide-only">Declined</th><th class="wide-only">Last recorded</th><th class="wide-only">Lag</th><th class="num wide-only">Not recorded</th><th class="more"><span class="visually-hidden">Details</span></th></tr></thead><tbody>
 {% for row in data.served %}
 {% set lag = data.lag|selectattr("dataset", "equalto", row.dataset)|first %}
-<tr><td><code>{{ row.dataset }}</code></td><td class="wide-only">{{ row.data }}</td><td class="wide-only">{{ row.arrives }}</td><td class="wide-only">{{ row.day }}</td><td>{{ "Licensed" if row.licensed else "Not licensed yet" }}</td><td class="wide-only">{{ row.entitled_at_vendor }}</td><td class="num">{{ row.recorded }}</td><td class="num wide-only">{{ row.declined }}</td><td class="wide-only">{{ row.last_recorded or "None yet" }}</td><td class="wide-only">{{ lag.median if lag and lag.filings else "None yet" }}</td>
-<td class="more"><details class="row-detail" name="served"><summary aria-label="Details of {{ row.dataset }}">…</summary><div class="row-detail-pop"><h3>{{ row.dataset }}</h3><dl><dt>Data</dt><dd>{{ row.data }}</dd><dt>Arrives</dt><dd>{{ row.arrives }}</dd><dt>Day</dt><dd>{{ row.day }}</dd><dt>Terms and pricing</dt><dd>{{ row.default_terms or "Not described" }}</dd><dt>Licence</dt><dd>{{ "Licensed" if row.licensed else "Not licensed yet" }}</dd><dt>Entitled at the vendor</dt><dd>{{ row.entitled_at_vendor }}</dd><dt>Recorded</dt><dd>{{ row.recorded }}</dd><dt>Declined</dt><dd>{{ row.declined }}</dd><dt>Last recorded</dt><dd>{{ row.last_recorded or "None yet" }}</dd><dt>Lag</dt><dd>{{ lag.said if lag else "None yet" }}</dd></dl></div></details></td></tr>
+{% set skipped = data.not_recorded|selectattr("dataset", "equalto", row.dataset)|first %}
+<tr><td><code>{{ row.dataset }}</code></td><td class="wide-only">{{ row.data }}</td><td class="wide-only">{{ row.arrives }}</td><td class="wide-only">{{ row.day }}</td><td>{{ "Licensed" if row.licensed else "Not licensed yet" }}</td><td class="wide-only">{{ row.entitled_at_vendor }}</td><td class="num">{{ row.recorded }}</td><td class="num wide-only">{{ row.declined }}</td><td class="wide-only">{{ row.last_recorded or "None yet" }}</td><td class="wide-only">{{ lag.median if lag and lag.filings else "None yet" }}</td><td class="num wide-only"{% if skipped and skipped.said %} title="{{ skipped.said }}"{% endif %}>{{ skipped.count if skipped else 0 }}</td>
+<td class="more"><details class="row-detail" name="served"><summary aria-label="Details of {{ row.dataset }}">…</summary><div class="row-detail-pop"><h3>{{ row.dataset }}</h3><dl><dt>Data</dt><dd>{{ row.data }}</dd><dt>Arrives</dt><dd>{{ row.arrives }}</dd><dt>Day</dt><dd>{{ row.day }}</dd><dt>Terms and pricing</dt><dd>{{ row.default_terms or "Not described" }}</dd><dt>Licence</dt><dd>{{ "Licensed" if row.licensed else "Not licensed yet" }}</dd><dt>Entitled at the vendor</dt><dd>{{ row.entitled_at_vendor }}</dd><dt>Recorded</dt><dd>{{ row.recorded }}</dd><dt>Declined</dt><dd>{{ row.declined }}</dd><dt>Last recorded</dt><dd>{{ row.last_recorded or "None yet" }}</dd><dt>Lag</dt><dd>{{ lag.said if lag else "None yet" }}</dd><dt>Not recorded</dt><dd>{{ skipped.said if skipped and skipped.said else "None" }}</dd></dl></div></details></td></tr>
 {% endfor %}
 </tbody></table>
 </section>

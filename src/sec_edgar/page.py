@@ -11,11 +11,13 @@ resolve, and no data:
 - **Connection** (`/`): "Key" -- the mode (Live, Sample data or No key while
   the User-Agent is missing or malformed), whether the User-Agent is set
   (the setting named, its value never shown), and **Sources**, one line per
-  EDGAR source read (state, latest filing, calls, last error); "Limits and
+  EDGAR source read (state, latest filing, calls, last error): companies'
+  submissions, the ticker map, their XBRL facts, filings' documents; "Limits and
   use" -- SEC's 10 requests a second, the pace kept and SEC's refusals;
   "Stream": it does not stream.
 - **Datasets** (`/datasets`): the role's sections and EDGAR's as tabs, one
-  shown at a time (`?view=`): "Served" (with **Lag** as a column) and
+  shown at a time (`?view=`): "Served" (with **Lag** and **Not recorded**
+  as columns) and
   "Subjects", "Wants", **Filers** (each company read, by CIK, with its
   former names and the deployment's record or why none, searched) and
   **Terms**.
@@ -36,9 +38,9 @@ import meridian
 from meridian.roles import data
 
 from . import records
-from .declared import CATALOGUE, FILINGS, TERMS
+from .declared import CATALOGUE, DIVIDENDS, FACTS, FILINGS, HOLDINGS, KEYS, TERMS
 from .edgar import DATA, TICKERS, WWW
-from .feed import Feed, Status
+from .feed import DOCUMENTS_SOURCE, FACTS_SOURCE, Feed, Status
 from .limits import SEC_MOST_PER_SECOND
 from .settings import USER_AGENT
 
@@ -136,6 +138,23 @@ def _sources(status: Status) -> list[records.SourceRead]:
             calls=status.ticker_calls,
             last_error=status.ticker_error,
         ),
+        *(
+            records.SourceRead(
+                source=name,
+                address=address,
+                state=(
+                    "Not read yet"
+                    if not status.calls.get(name)
+                    else ("Failing" if status.errors.get(name) else "Answering")
+                ),
+                calls=status.calls.get(name, 0),
+                last_error=status.errors.get(name, ""),
+            )
+            for name, address in (
+                (FACTS_SOURCE, f"{DATA}/api/xbrl/companyfacts/"),
+                (DOCUMENTS_SOURCE, f"{WWW}/Archives/edgar/data/"),
+            )
+        ),
     ]
 
 
@@ -151,7 +170,9 @@ def connection_read(status: Status, feed: Feed | None) -> records.ConnectionRead
     return records.ConnectionRead(
         mode=_mode(status),
         credentials=[data.Credential("User-Agent", status.waiting != "is not set")],
-        entitled_at_vendor="" if _waiting(status) else "Every company's filings on EDGAR",
+        entitled_at_vendor=""
+        if _waiting(status)
+        else "Every company's filings on EDGAR, and their documents",
         limit=(
             f"SEC's {SEC_MOST_PER_SECOND} requests a second for one client; this plugin asks "
             f"one at a time, at most {rate} a second, and pauses after a refusal"
@@ -198,6 +219,33 @@ def lag_read(status: Status, dataset: str) -> records.LagRead:
     )
 
 
+def _counted(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}" if count else ""
+
+
+def not_recorded(status: Status, instance: str) -> list[records.NotRecordedRead]:
+    """What each dataset read and did not record since start."""
+    counts = {
+        FILINGS: (0, ""),
+        FACTS: (
+            status.unread_units,
+            _counted(status.unread_units, "fact in a unit", "facts in units")
+            + (" it does not read" if status.unread_units else ""),
+        ),
+        HOLDINGS: (
+            status.put_call_rows,
+            _counted(status.put_call_rows, "13F row", "13F rows")
+            + (" for a put or a call" if status.put_call_rows else ""),
+        ),
+        DIVIDENDS: (
+            status.without_terms,
+            _counted(status.without_terms, "8-K exhibit", "8-K exhibits")
+            + (" mentioning a dividend without its terms" if status.without_terms else ""),
+        ),
+    }
+    return [records.NotRecordedRead(f"{instance}:{key}", *counts[key]) for key in KEYS]
+
+
 def _filer_read(feed: Feed | None, held: Any) -> records.FilerRead:
     kept = feed is not None and (bool(held.entry) or held.cik in feed.standing.values())
     return records.FilerRead(
@@ -230,6 +278,7 @@ def datasets_read(status: Status, feed: Feed | None) -> records.DatasetsRead:
         terms=TERMS,
         filers=[_filer_read(feed, f) for _, f in sorted(status.filers.items())],
         lag=[lag_read(status, f"{instance}:{FILINGS}")],
+        not_recorded=not_recorded(status, instance),
         unread=[f"{entry}: {why}" for entry, why in sorted(status.unread.items())],
     )
 
@@ -252,9 +301,9 @@ def figures(status: Status, feed: Feed | None) -> list[meridian.Figure]:
     return data.figures(
         connection=connection,
         entitled_at_vendor=(
-            f"0 of 1 datasets: {USER_AGENT} {_waiting(status)}"
+            f"0 of {len(CATALOGUE)} datasets: {USER_AGENT} {_waiting(status)}"
             if _waiting(status)
-            else "1 of 1 datasets"
+            else f"{len(CATALOGUE)} of {len(CATALOGUE)} datasets"
         ),
         stream="Does not stream",
         last_recorded=(datetime.fromtimestamp(last / 10**9, UTC) if last else None),
@@ -298,9 +347,10 @@ pages.environment.filters["day"] = _weekday
         "malformed, naming edgar_user_agent and why), whether the User-Agent is set (never its "
         "value), what EDGAR serves, SEC's limit of 10 requests a second and the pace kept, the "
         "requests made and SEC's refusals, the last call and why it failed if it did; it does "
-        "not stream. Then EDGAR's own: each source -- companies' submissions and the ticker "
-        "map -- with its state, latest filing, calls and last error; how many companies are "
-        "kept current; and how many answers are kept. No filing."
+        "not stream. Then EDGAR's own: each source -- companies' submissions, the ticker map, "
+        "companies' XBRL facts and filings' documents -- with its state, latest filing, calls "
+        "and last error; how many companies are kept current; and how many answers are kept. "
+        "No filing."
     ),
 )
 async def connection(request: meridian.Request) -> meridian.Response:
@@ -316,14 +366,19 @@ async def connection(request: meridian.Request) -> meridian.Response:
     answers=records.DatasetsRead,
     name="read_datasets",
     description=(
-        "What this plugin serves the lake, as every data plugin's Datasets answers it: "
-        "edgar_filings as the catalogue declares it (each company's filings on EDGAR, pushed "
-        "for the watchlist and pulled when wanted; New York's day; no calendar), whether a "
-        "deployment admin has licensed it, what it recorded and declined; the standing wants "
-        "it keeps current and the wants it answered. Then EDGAR's own: SEC's terms in words, "
-        "the lag from SEC's acceptance to recording, each company it reads by CIK with its "
-        "tickers, former names and the deployment's company record or why there is none, and "
-        "each watchlist entry that names no company. No filing."
+        "What this plugin serves the lake, as every data plugin's Datasets answers it: each "
+        "dataset as the catalogue declares it -- edgar_filings (each company's filings), "
+        "edgar_facts (their XBRL reported facts) and edgar_13f (managers' 13F reports and "
+        "holdings), each pushed for the watchlist and pulled when wanted, and edgar_dividends "
+        "(cash dividends declared in 8-K exhibits, pulled for a wanted security); New York's "
+        "day; no calendar -- whether a deployment admin has licensed it, what it recorded and "
+        "declined; the standing wants it keeps current and the wants it answered. Then "
+        "EDGAR's own: SEC's terms in words, the lag from SEC's acceptance to recording a "
+        "filing, what each dataset read and did not record (facts in a unit not read, 13F "
+        "rows for a put or a call, 8-K exhibits mentioning a dividend without its terms), each "
+        "company it reads by CIK with its tickers, former names and the deployment's company "
+        "record or why there is none, and each watchlist entry that names no company. No "
+        "filing."
     ),
 )
 async def datasets(request: meridian.Request) -> meridian.Response:

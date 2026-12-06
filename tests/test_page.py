@@ -14,7 +14,20 @@ from sec_edgar import page as page_module
 from sec_edgar.edgar import SyntheticApi
 from sec_edgar.page import CONNECTION, DATASETS, figures, hold, pages
 
-from conftest import AT, CONTOSO, FABRIKAM, FILINGS, NORTHWIND, USER_AGENT, feed, lake, want
+from conftest import (
+    AT,
+    CONTOSO,
+    DIVIDEND,
+    DIVIDENDS,
+    FABRIKAM,
+    FILINGS,
+    NORTHWIND,
+    TAILSPIN,
+    USER_AGENT,
+    feed,
+    lake,
+    want,
+)
 
 #: Filings the committed responses hold, none of which a page may show.
 ACCESSIONS = ("0000900000-26-000041", "0001193125-26-301122", "0001628280-26-071510")
@@ -119,7 +132,7 @@ def test_a_missing_or_malformed_user_agent_is_named(tmp_path: Path) -> None:
     said = figures(work.status, work)
     assert said[0].value == "Waiting for edgar_user_agent" and said[0].state == "warn"
     assert said[0].why == "edgar_user_agent names no contact email address"
-    assert said[1].value == "0 of 1 datasets: edgar_user_agent names no contact email address"
+    assert said[1].value == "0 of 4 datasets: edgar_user_agent names no contact email address"
     unset = feed(tmp_path, lake(), api=api, waiting="is not set")
     hold(unset)
     data = PageClient(pages).call_tool("read_connection").data
@@ -154,5 +167,42 @@ def test_the_figures_are_the_data_roles_in_its_order(client: PageClient) -> None
         "Last recorded",
         "Rate use",
     ]
-    assert said[1].value == "1 of 1 datasets" and said[2].value == "Does not stream"
+    assert said[1].value == "4 of 4 datasets" and said[2].value == "Does not stream"
     assert said[4].value == "at most 5 of 10 a second"
+
+
+def test_datasets_counts_what_was_read_and_not_recorded(tmp_path: Path) -> None:
+    work = feed(tmp_path, lake(), watchlist=[NORTHWIND, TAILSPIN])
+
+    async def run() -> None:
+        await work.check()
+        await work.on_observations_wanted(
+            want("w-div", ["INS-LITWARE-B"], dataset=DIVIDENDS, data_type=DIVIDEND,
+                 day="2026-07-23")
+        )  # fmt: skip
+
+    asyncio.run(run())
+    hold(work)
+    client = PageClient(pages)
+    read = client.call_tool("read_datasets").data
+    counted = {n["dataset"]: (n["count"], n["said"]) for n in read["not_recorded"]}
+    assert counted == {
+        "sec-edgar:edgar_filings": (0, ""),
+        "sec-edgar:edgar_facts": (1, "1 fact in a unit it does not read"),
+        "sec-edgar:edgar_13f": (1, "1 13F row for a put or a call"),
+        "sec-edgar:edgar_dividends": (1, "1 8-K exhibit mentioning a dividend without its terms"),
+    }
+    text = client.get(DATASETS, "admin").text
+    for dataset in counted:
+        assert f"<code>{dataset}</code>" in text
+    assert "Not recorded" in text
+    for _, said in counted.values():
+        assert said in text
+    sources = {s["source"]: s for s in client.call_tool("read_connection").data["sources"]}
+    assert (
+        sources["Company facts"]["calls"] == 1 and sources["Company facts"]["state"] == "Answering"
+    )
+    assert (
+        sources["Filing documents"]["calls"] == 6
+    )  # two 13F indexes and tables, an 8-K and its exhibit
+    assert figures(work.status, work)[1].value == "4 of 4 datasets"

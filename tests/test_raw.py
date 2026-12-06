@@ -25,6 +25,13 @@ def test_an_answer_is_kept_as_received(tmp_path: Path) -> None:
     assert USER_AGENT not in str(kept)
     assert store.read("../outside.json.gz") is None
     assert name_of("/files/company_tickers.json") == "company-tickers"
+    # Facts, and a filing's documents by its accession number, never share
+    # a name with a company's submissions or with each other.
+    assert name_of("/api/xbrl/companyfacts/CIK0900000001.json") == "companyfacts-CIK0900000001"
+    assert (
+        name_of("/Archives/edgar/data/900000004/000090000426000011/index.json")
+        == "000090000426000011-index"
+    )
 
 
 def test_a_filing_names_the_answer_it_was_first_read_from(tmp_path: Path) -> None:
