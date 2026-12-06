@@ -20,30 +20,34 @@ In the dashboard's Settings form:
 - **Requests a second**: this plugin's share of SEC's limit of 10 requests a
   second, from 1 to 10, 5 by default. Lower it where other tools at your firm
   call SEC from the same network: SEC counts them together.
-- **Watchlist**: the companies whose filings are recorded as they arrive, one
-  per row, each a CIK or a ticker. Up to 500. Empty by default: any
-  company's filings are still fetched when a reader asks.
+- **Watchlist**: the companies whose filings, facts and 13F reports are
+  recorded as they arrive, one per row, each a CIK or a ticker. Up to 500.
+  Empty by default: any company's are still fetched when a reader asks.
 - **Raw responses window** and **past the window**: how long EDGAR's answers
   are kept in the plugin's storage, ten years by default, and whether they
   are then archived, kept or deleted.
 - **Sample data**, on a deployment installed for development only: a few
-  fictitious companies' filings, committed with the plugin, in place of SEC.
+  fictitious companies' filings, facts, 13F and dividend announcements,
+  committed with the plugin, in place of SEC.
   Runs without a User-Agent.
 
-## Its dataset
+## Its datasets
 
 On the deployment's **Data sources** page (deployment admins):
 
-1. **License** `<instance>:edgar_filings`. It describes SEC's terms in words
-   (see Terms) and declares no licence of its own: set one, with a note
-   saying why. Until it is set, the lake keeps the rows and reads every use
+1. **License** each dataset you use: `<instance>:edgar_filings`,
+   `<instance>:edgar_facts`, `<instance>:edgar_13f` and
+   `<instance>:edgar_dividends`. Each describes SEC's terms in words (see
+   Terms) and declares no licence of its own: set one, with a note saying
+   why. Until it is set, the lake keeps the rows and reads every use
    restrictively.
-2. **Entitle** each plugin that reads filings.
+2. **Entitle** each plugin that reads them.
 
 ## The companies
 
-Each filing is recorded against the company your deployment holds under its
-CIK. The Datasets page's **Filers** tab shows each company read, its CIK,
+Each filing, fact and 13F report is recorded against the company your
+deployment holds under its CIK, and each 13F holding against the security
+it holds under the filing's identifier. The Datasets page's **Filers** tab shows each company read, its CIK,
 its former names and the record it resolved to, or **not held** where your
 deployment does not have it yet. Add the company, and the next check
 records its filings against it.

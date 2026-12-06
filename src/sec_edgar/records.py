@@ -5,8 +5,9 @@ extended with EDGAR's own fields -- Connection's **Sources**, and Datasets'
 Datasets tab `read_datasets`, each answering what its page shows.
 
 A data plugin's pages show its connection and its datasets, never the data:
-filings are the reading roles' to show. So neither record holds a filing;
-each says how EDGAR was reached and what the plugin serves of it.
+filings, facts, holdings and dividends are the reading roles' to show. So
+neither record holds one; each says how EDGAR was reached and what the
+plugin serves of it.
 """
 
 from __future__ import annotations
@@ -87,14 +88,28 @@ class LagRead:
 
 
 @dataclass(frozen=True)
+class NotRecordedRead:
+    """What a dataset read and did not record since start, as "Not
+    recorded" counts it: facts in a unit not read, 13F rows for a put or a
+    call, 8-K exhibits mentioning a dividend without its terms; and in
+    words."""
+
+    dataset: str
+    count: int = 0
+    said: str = ""
+
+
+@dataclass(frozen=True)
 class DatasetsRead(data.DatasetsRead):
     """Datasets' common fields, then EDGAR's: its terms in words, each
-    company it reads ("Filers"), the lag ("Lag"), and each watchlist entry
-    that names no company, with why."""
+    company it reads ("Filers"), the lag ("Lag"), what each dataset read and
+    did not record ("Not recorded"), and each watchlist entry that names no
+    company, with why."""
 
     served: list[data.Served] = field(default_factory=list)
     wants: list[data.WantHeard] = field(default_factory=list)  # type: ignore[assignment]
     terms: str = ""
     filers: list[FilerRead] = field(default_factory=list)
     lag: list[LagRead] = field(default_factory=list)
+    not_recorded: list[NotRecordedRead] = field(default_factory=list)
     unread: list[str] = field(default_factory=list)

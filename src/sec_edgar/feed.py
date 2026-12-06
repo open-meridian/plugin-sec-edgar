@@ -1,7 +1,18 @@
-"""SEC EDGAR's filings into the lake: the watchlist's companies' filings
-recorded as they arrive, and any company's recorded when the lake wants
-them, through the SDK's filings helpers
-(`meridian.roles.data.filings`, contract v28).
+"""SEC EDGAR into the lake: the watchlist's companies' filings, facts and
+13F reports recorded as they arrive, and any company's recorded when the
+lake wants them, through the SDK's filings helpers
+(`meridian.roles.data.filings`).
+
+**Four datasets.** `edgar_filings` (below); `edgar_facts`, a company's XBRL
+facts (facts.py), read for a watched company after each new 10-K, 10-Q,
+20-F or 40-F, or when wanted, at most 50,000 to one want; `edgar_13f`, a
+manager's 13F report and its holdings (holdings.py), read for a watched
+manager's new 13F-HR, or when wanted, each security resolved by its FIGI or
+else its CUSIP as a key and never minted, and the CUSIP never put on a row;
+`edgar_dividends`, the cash dividends an 8-K's exhibit 99 declares by the
+rule (dividends.py), only when a security is wanted: its record's one ticker
+or symbol, through SEC's ticker map to its issuer's CIK, then that issuer's
+8-Ks under item 8.01 or 7.01.
 
 **Push.** At start and every few minutes, each company kept current -- the
 `edgar_watchlist` setting's, by CIK or by the ticker SEC maps to one, and a
@@ -37,21 +48,38 @@ company `not_entitled` while the User-Agent is missing or malformed.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import meridian
-from meridian.errors import CallFailed
-from meridian.operations import Filing
+from meridian.errors import CallFailed, NotGranted
+from meridian.operations import (
+    CorporateActionAnnounced,
+    Filing,
+    Holding,
+    Money,
+    ReportedFact,
+    UnitValue,
+)
 from meridian.plugin.v1 import operations_pb2 as ops
 from meridian.roles import Latency, data
 from meridian.roles.data import filings
 
-from . import edgar
-from .declared import DAY_TIME_ZONE, FILING, FILINGS, KEYS
+from . import dividends, edgar, facts, holdings
+from .declared import (
+    DAY_TIME_ZONE,
+    DIVIDENDS,
+    FACTS,
+    FILINGS,
+    FIRST_DAYS,
+    HOLDINGS,
+    KEYS,
+    TYPES,
+)
 from .raw import RawStore
 
 log = logging.getLogger("sec_edgar")
@@ -67,6 +95,15 @@ LAGS = 2000
 MOST_FILINGS = 5000
 #: How long the ticker map is kept before it is read again, in seconds.
 TICKERS_SECONDS = 86_400
+#: The most facts one want is answered with; the rest declined.
+MOST_FACTS = 50_000
+#: The reports after which a watched company's facts are read again; an
+#: amendment (`/A`) is its form's.
+PERIODIC = ("10-K", "10-Q", "20-F", "40-F")
+#: A manager's report of its holdings with an information table.
+THIRTEEN_F = "13F-HR"
+#: How many of a company's latest 8-Ks are read for its latest dividend.
+LATEST_8KS = 8
 
 
 def _ns(moment: datetime) -> int:
@@ -97,6 +134,11 @@ _KINDS: dict[str, tuple[str, ...]] = {
     ),
 }  # fmt: skip
 _REGISTRATION = ("S-1", "S-3", "S-4", "S-8", "S-11", "F-1", "F-3", "F-4", "424B")
+
+
+def _base(form: str) -> str:
+    """A form without its amendment's `/A`."""
+    return form.strip().upper().removesuffix("/A")
 
 
 def kind_of(form: str) -> str:
@@ -255,10 +297,31 @@ class Status:
     #: Seconds from SEC's acceptance to the plugin's recording, for filings
     #: that arrived while it ran.
     lags: list[int] = field(default_factory=list)
+    #: Each other source read -- companies' facts, filings' documents -- by
+    #: name: its calls and its last error.
+    calls: dict[str, int] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict)
+    #: What was read and not recorded since start, each document counted
+    #: once however often read: facts in a unit not read, and 13F rows for a
+    #: put or a call.
+    unread_units: int = 0
+    put_call_rows: int = 0
+    #: 8-K exhibits read that mention a dividend and state none by the rule.
+    without_terms: int = 0
 
 
 class Failed(Exception):  # noqa: N818 - what an answer was
     """SEC refused or did not answer; its words."""
+
+
+class Absent(Failed):
+    """SEC holds nothing at the address (404): a company with no XBRL facts,
+    a document not filed."""
+
+
+#: The other sources, as the Connection page names them.
+FACTS_SOURCE = "Company facts"
+DOCUMENTS_SOURCE = "Filing documents"
 
 
 class Feed(data.Role):
@@ -287,12 +350,27 @@ class Feed(data.Role):
         self.status = Status(mode=api.mode, waiting=waiting, started_at=now())
         #: Each filing sent in this process, by accession number.
         self.sent: set[str] = set()
-        #: A standing want's companies, by record, with their CIKs.
+        #: A standing want's companies, by record, with their CIKs: of
+        #: edgar_filings, and of each other dataset kept current.
         self.standing: dict[str, str] = {}
+        self.standing_of: dict[str, dict[str, str]] = {FACTS: {}, HOLDINGS: {}}
+        #: The CIKs the watchlist names, as last read.
+        self.watched: set[str] = set()
         self._ciks: dict[str, str] = {}
         self._filers: dict[str, str] = {}
         self._tickers: dict[str, str] = {}
         self._tickers_at: datetime | None = None
+        #: How many more rows the want being answered may be sent.
+        self._budget = MOST_FACTS
+        #: Each security resolved, by the identifier a 13F names it with; and
+        #: each identifier reported missing in this process.
+        self._securities: dict[tuple[str, str], str] = {}
+        self._missed: set[tuple[str, str]] = set()
+        #: Each wanted security's code, by its record, once found.
+        self._codes: dict[str, str] = {}
+        #: Per status counter, each document's count of what it held and was
+        #: not recorded; the counter is their sum.
+        self._not_recorded: dict[str, dict[str, int]] = {}
 
     def use(self, api: edgar.Api, watchlist: Sequence[str], waiting: str) -> None:
         """Read from `api` from now on, keeping `watchlist` current: the
@@ -336,6 +414,25 @@ class Feed(data.Role):
         if held is not None:
             held.error = ""
         return fetched.json(), key
+
+    async def fetch(self, url: str, source: str) -> tuple[edgar.Fetched, str]:
+        """One answer of another source and its key in storage; Absent where
+        SEC holds nothing there, Failed where it refused or did not answer."""
+        self.status.calls[source] = self.status.calls.get(source, 0) + 1
+        try:
+            fetched = await self.api.get(url)
+        except edgar.Unreachable as failed:
+            self.status.errors[source] = str(failed)
+            raise Failed(str(failed)) from failed
+        self.status.fetches += 1
+        key = self.raw.keep(fetched)
+        if fetched.status == 404:
+            raise Absent(fetched.error)
+        if fetched.status != 200:
+            self.status.errors[source] = fetched.error
+            raise Failed(fetched.error)
+        self.status.errors[source] = ""
+        return fetched, key
 
     async def tickers(self) -> dict[str, str]:
         """SEC's tickers, each to its CIK, read once a day."""
@@ -472,10 +569,18 @@ class Feed(data.Role):
             if found and found not in held:
                 held.append(found)
                 self.filer(found).entry = entry
-        for found in self.standing.values():
-            if found not in held:
-                held.append(found)
+        self.watched = set(held)
+        for kept in (self.standing, *self.standing_of.values()):
+            for found in kept.values():
+                if found not in held:
+                    held.append(found)
         return held
+
+    def keeps(self, key: str, cik: str) -> bool:
+        """Whether a company is kept current for a dataset: watched, or a
+        standing want's for it."""
+        kept = self.standing if key == FILINGS else self.standing_of[key]
+        return cik in self.watched or cik in kept.values()
 
     async def check(self) -> Outcome:
         """Read every company kept current, recording each filing not yet
@@ -495,6 +600,14 @@ class Feed(data.Role):
                 errors.append(f"CIK {found}: {failed}")
                 continue
             fresh = [f for f in read.filings if f.accession not in self.sent]
+            if any(_base(f.form) in PERIODIC for f in fresh) and self.keeps(FACTS, found):
+                errors.extend(await self._push(found, self._record_facts(found, read)))
+            reports = [f for f in fresh if _base(f.form) == THIRTEEN_F]
+            if reports and self.keeps(HOLDINGS, found):
+                errors.extend(await self._push(found, self._record_13f(found, read, reports)))
+            if not self.keeps(FILINGS, found):
+                self.sent.update(f.accession for f in fresh)
+                continue
             rows = await self.convert(read, fresh, key)
             try:
                 outcome = await self.record(rows)
@@ -530,14 +643,34 @@ class Feed(data.Role):
         SDK's `Wants.hear`, answered by `answer`)."""
         await self.wants.hear(heard, self.answer)
 
+    async def _push(self, cik: str, recording: Any) -> list[str]:
+        """A dataset's rows recorded unasked for a company kept current; the
+        error to show, if any."""
+        try:
+            await recording
+        except Absent:
+            return []
+        except Failed as failed:
+            return [f"CIK {cik}: {failed}"]
+        except meridian.MeridianError as refused:
+            return [f"CIK {cik}: the deployment refused a recording: {refused}"]
+        return []
+
     async def on_want_withdrawn(self, heard: meridian.Heard[ops.WantWithdrawnEvent]) -> None:
         """A standing want withdrawn: its companies no longer kept current for it."""
         held = self.wants.withdraw(heard.message.want_id)
         if held is not None:
-            still = {s for w in self.wants.standing.values() for s in w.subjects}
+            key = self.wants.key_of(held.dataset) or FILINGS
+            kept = self.standing if key == FILINGS else self.standing_of.get(key, {})
+            still = {
+                s
+                for w in self.wants.standing.values()
+                if (self.wants.key_of(w.dataset) or FILINGS) == key
+                for s in w.subjects
+            }
             for subject in held.subjects:
                 if subject not in still:
-                    self.standing.pop(subject, None)
+                    kept.pop(subject, None)
         log.info("standing want %s withdrawn", heard.message.want_id)
 
     async def cik_of(self, company_id: str) -> str:
@@ -567,23 +700,126 @@ class Feed(data.Role):
     ) -> dict[str, str]:
         """One want answered from EDGAR: its filings recorded against it, and
         each company declined, with why."""
-        if key not in KEYS or want.data_type not in ("", FILING):
+        if key not in KEYS or want.data_type not in ("", *TYPES[key]):
             return {s: "not_covered" for s in subjects}
         if self.waiting:
             return {s: "not_entitled" for s in subjects}
+        if key == DIVIDENDS:
+            return {
+                s: reason for s in subjects if (reason := await self._wanted_dividends(want, s))
+            }
+        record = {
+            FILINGS: self._record_company,
+            FACTS: self._wanted_facts,
+            HOLDINGS: self._wanted_13f,
+        }.get(key)
+        if record is None:
+            return {s: "not_covered" for s in subjects}
+        self._budget = MOST_FACTS
         declined: dict[str, str] = {}
         for subject in subjects:
             found = await self.cik_of(subject)
             if not found:
                 declined[subject] = "not_covered"
                 continue
-            reason = await self._record_company(want, found)
+            reason = await record(want, found)
             if reason:
                 declined[subject] = reason
             elif want.standing:
                 self.wants.stand(want, [subject], kinds)
-                self.standing[subject] = found
+                (self.standing if key == FILINGS else self.standing_of[key])[subject] = found
         return declined
+
+    # ── edgar_facts ─────────────────────────────────────────────────────
+
+    async def _wanted_facts(self, want: ops.ObservationsWantedEvent, cik: str) -> str:
+        """Record a company's facts that a want asks for; the reason it is
+        declined, or empty where a fact was recorded."""
+        window = self._window(want)
+        if window is not None and window[1] < FIRST_DAYS[FACTS]:
+            return "beyond_history"
+        if self._budget <= 0:
+            log.info("want %s: CIK %s declined: %d facts already sent", want.want_id, cik,
+                     MOST_FACTS)  # fmt: skip
+            return "source_silent"
+        try:
+            sent = await self._record_facts(cik, None, window, want.want_id)
+        except Failed as failed:
+            if not isinstance(failed, Absent):
+                log.warning("want %s: CIK %s's facts not read: %s", want.want_id, cik, failed)
+            return "source_silent"
+        return "" if sent else "source_silent"
+
+    def _count(self, counter: str, document: str, held: int) -> None:
+        """Count what a document held and was not recorded, once: a document
+        read again replaces its own count."""
+        counts = self._not_recorded.setdefault(counter, {})
+        counts[document] = held
+        setattr(self.status, counter, sum(counts.values()))
+
+    async def _record_facts(
+        self,
+        cik: str,
+        read: Submissions | None,
+        window: tuple[date, date] | None = None,
+        want_id: str = "",
+    ) -> int:
+        """Record a company's facts -- those filed in `window`, or all --
+        against `want_id` where they answer one, in filed order; how many."""
+        fetched, key = await self.fetch(edgar.DATA + edgar.facts_path(cik), FACTS_SOURCE)
+        answer = fetched.json()
+        stated, unread = facts.stated_facts(answer)
+        self._count("unread_units", cik, unread)
+        if window is not None:
+            stated = [f for f in stated if window[0] <= f.filed <= window[1]]
+        if want_id:
+            if len(stated) > self._budget:
+                log.info("want %s: CIK %s: %d facts beyond the %d one want is sent", want_id,
+                         cik, len(stated) - self._budget, MOST_FACTS)  # fmt: skip
+            stated = stated[: max(self._budget, 0)]
+            self._budget -= len(stated)
+        if not stated:
+            return 0
+        filer = read or Submissions(cik, str(answer.get("entityName", "")), (), (), (), ())
+        company = await self.filer_id(filer)
+        unconverted = (
+            [] if company else [ops.AsReported(scheme=filings.CIK, code=cik, text=filer.name)]
+        )
+        rows: list[ReportedFact] = []
+        for each in stated:
+            rows.append(self._fact(company, cik, each, key, unconverted))
+        self.raw.save_firsts()
+        await self.wants.record("reported_facts", rows, FACTS, want_id)
+        return len(rows)
+
+    def _fact(
+        self,
+        company: str,
+        cik: str,
+        each: facts.Stated,
+        key: str,
+        unconverted: Sequence[ops.AsReported],
+    ) -> ReportedFact:
+        row_key = facts.row_key(cik, each.concept, each.unit, each.start, each.end)
+        first, _ = self.raw.first(f"{row_key}@{each.accession}", f"{each.filed:%Y-%m}", key)
+        how, unit = facts.unit_of(each.unit) or ("value", None)
+        filed = datetime(each.filed.year, each.filed.month, each.filed.day, tzinfo=NEW_YORK)
+        return filings.fact(
+            company,
+            each.concept,
+            each.end,
+            filings.ref(each.accession, each.form),
+            dataset=self.wants.dataset(FACTS),
+            row_key=row_key,
+            period_start=each.start,
+            amount=Money(each.value, str(unit)) if how == "amount" else None,
+            value=UnitValue(value=each.value, unit=unit) if how == "value" else None,
+            published_ns=_ns(filed),
+            raw=self.plugin.raw_record(first),
+            unconverted=unconverted,
+        )
+
+    # ── The days a want asks for ────────────────────────────────────────
 
     def _window(self, want: ops.ObservationsWantedEvent) -> tuple[date, date] | None:
         """The days a want asks for, New York's; None for the latest."""
@@ -604,22 +840,32 @@ class Feed(data.Role):
             return False
         return not (want.valid_until_ns and each.accepted_ns >= want.valid_until_ns)
 
-    async def _record_company(self, want: ops.ObservationsWantedEvent, cik: str) -> str:
-        """Record a company's filings that a want asks for, against it; the
-        reason it is declined, or empty where a filing was recorded."""
+    async def _chosen(
+        self,
+        want: ops.ObservationsWantedEvent,
+        cik: str,
+        first_day: date = FIRST_DAY,
+        forms: Callable[[Stated], bool] = lambda _: True,
+        latest: int = 1,
+    ) -> tuple[Submissions, list[tuple[Stated, str]]] | str:
+        """A company's submissions and the filings of `forms` a want asks for,
+        each with the answer it was read from -- the latest alone where it
+        asks for the latest, reading older pages where its range reaches
+        back -- or the reason it is declined."""
         try:
             read, key = await self.submissions(cik)
         except Failed as failed:
             log.warning("want %s: CIK %s not read: %s", want.want_id, cik, failed)
             return "source_silent"
         window = self._window(want)
+        listed = [f for f in read.filings if forms(f)]
         if window is None:
-            chosen = [(read.filings[0], key)] if read.filings else []
+            chosen = [(f, key) for f in listed[:latest]]
         else:
             start, end = window
-            if end < FIRST_DAY:
+            if end < first_day:
                 return "beyond_history"
-            chosen = [(f, key) for f in read.filings if self._asked(want, f)]
+            chosen = [(f, key) for f in listed if self._asked(want, f)]
             oldest_recent = read.filings[-1].filed if read.filings else date.max
             if start < oldest_recent:
                 for page in read.pages:
@@ -630,13 +876,24 @@ class Feed(data.Role):
                     except Failed as failed:
                         log.warning("want %s: %s not read: %s", want.want_id, page.name, failed)
                         continue
-                    chosen.extend((f, page_key) for f in stated if self._asked(want, f))
+                    chosen.extend(
+                        (f, page_key) for f in stated if forms(f) and self._asked(want, f)
+                    )
         if not chosen:
             first = min([p.first for p in read.pages] + [f.filed for f in read.filings[-1:]],
                         default=None)  # fmt: skip
             if window is not None and first is not None and window[1] < first:
                 return "beyond_history"
             return "source_silent"
+        return read, chosen
+
+    async def _record_company(self, want: ops.ObservationsWantedEvent, cik: str) -> str:
+        """Record a company's filings that a want asks for, against it; the
+        reason it is declined, or empty where a filing was recorded."""
+        found = await self._chosen(want, cik)
+        if isinstance(found, str):
+            return found
+        read, chosen = found
         rows: list[Filing] = []
         by_key: dict[str, list[Stated]] = {}
         for each, held in chosen[:MOST_FILINGS]:
@@ -645,3 +902,248 @@ class Feed(data.Role):
             rows.extend(await self.convert(read, stated, held))
         await self.record(rows, want.want_id)
         return ""
+
+    # ── edgar_13f ───────────────────────────────────────────────────────
+
+    async def _wanted_13f(self, want: ops.ObservationsWantedEvent, cik: str) -> str:
+        """Record a manager's 13Fs that a want asks for; the reason it is
+        declined, or empty where a report was recorded."""
+        found = await self._chosen(
+            want, cik, FIRST_DAYS[HOLDINGS], lambda f: _base(f.form) == THIRTEEN_F
+        )
+        if isinstance(found, str):
+            return found
+        read, chosen = found
+        try:
+            sent = await self._record_13f(cik, read, [f for f, _ in chosen], want.want_id)
+        except Failed as failed:
+            log.warning("want %s: CIK %s's 13F not read: %s", want.want_id, cik, failed)
+            return "source_silent"
+        return "" if sent else "source_silent"
+
+    async def _record_13f(
+        self, cik: str, read: Submissions, stated: Sequence[Stated], want_id: str = ""
+    ) -> int:
+        """Record each 13F's report and holdings, against `want_id` where they
+        answer one; how many reports."""
+        sent = 0
+        for each in stated:
+            if await self._report(cik, read, each, want_id):
+                sent += 1
+        return sent
+
+    async def _report(self, cik: str, read: Submissions, each: Stated, want_id: str) -> bool:
+        """One 13F recorded: its report and a holding per security; False
+        where it states no period or lists no information table."""
+        index, _ = await self.fetch(
+            edgar.WWW + edgar.filing_path(cik, each.accession), DOCUMENTS_SOURCE
+        )
+        name = holdings.table_of(index.json())
+        if not name or not each.report:
+            log.info("CIK %s: 13F %s lists no information table or period", cik, each.accession)
+            return False
+        table, key = await self.fetch(
+            edgar.WWW + edgar.filing_path(cik, each.accession, name), DOCUMENTS_SOURCE
+        )
+        primary: bytes | None = None
+        if each.form.strip().upper().endswith("/A"):
+            try:
+                doc, _ = await self.fetch(
+                    edgar.WWW + edgar.filing_path(cik, each.accession, holdings.PRIMARY),
+                    DOCUMENTS_SOURCE,
+                )
+                primary = doc.body
+            except Absent:
+                primary = None
+        try:
+            rows = holdings.table_rows(table.body)
+        except ValueError as unread:
+            log.warning("CIK %s: 13F %s's table not read: %s", cik, each.accession, unread)
+            return False
+        held, options = holdings.held_of(rows, each.filed)
+        self._count("put_call_rows", each.accession, options)
+        holder = await self.filer_id(read)
+        first, _ = self.raw.first(f"13f:{each.accession}", f"{each.filed:%Y-%m}", key)
+        self.raw.save_firsts()
+        report = filings.holdings_report(
+            holder,
+            filings.ref(each.accession, each.form),
+            "form_13f",
+            each.report,
+            dataset=self.wants.dataset(HOLDINGS),
+            complete=holdings.complete_of(each.form, primary),
+            valid_from_ns=each.accepted_ns,
+            published_ns=each.accepted_ns,
+            raw=self.plugin.raw_record(first),
+            unconverted=(
+                [] if holder else [ops.AsReported(scheme=filings.CIK, code=cik, text=read.name)]
+            ),
+        )
+        lines: list[Holding] = []
+        for row in held:
+            security = await self._security(row)
+            line = filings.holding(
+                report,
+                security,
+                security or f"row{row.position}",
+                shares=row.amount if row.kind != "PRN" else None,
+                market_value=Money(row.value, "USD"),
+                unconverted=(
+                    [] if security else [ops.AsReported(text=f"{row.issuer}, {row.title}")]
+                ),
+            )
+            if row.kind == "PRN":
+                line = replace(
+                    line, quantity=UnitValue(value=row.amount, unit=ops.VALUE_UNIT_PRINCIPAL)
+                )
+            lines.append(line)
+        await self.wants.record("holdings_reports", [report], HOLDINGS, want_id)
+        if lines:
+            await self.wants.record("holdings", lines, HOLDINGS, want_id)
+        return True
+
+    async def _security(self, row: holdings.Row) -> str:
+        """The deployment's record for a 13F's security: by its FIGI where the
+        row states one, else by its CUSIP as a key; empty where none holds
+        it, reported missing once, and never minted."""
+        named = ("figi", row.figi) if row.figi else (filings.CUSIP, row.cusip)
+        if not named[1]:
+            return ""
+        if named in self._securities:
+            return self._securities[named]
+        identifier = ops.Identifier(scheme=named[0], value=named[1])
+        found, reason = "", ops.MISS_REASON_NOT_FOUND
+        try:
+            answer = await self.resolve_identifier(identifiers=[identifier])
+            if answer.found:
+                found = answer.instrument_id
+            elif answer.miss_reason:
+                reason = answer.miss_reason
+        except CallFailed as failed:
+            log.info("%s %s not resolved: %s", named[0], named[1], failed)
+        if found:
+            self._securities[named] = found
+        elif named not in self._missed:
+            self._missed.add(named)
+            await self.report_missing_instrument(
+                source=SOURCE, identifiers=[identifier], as_of_ns=_ns(self.now()), reason=reason
+            )
+        return found
+
+    # ── edgar_dividends ─────────────────────────────────────────────────
+
+    async def code_of(self, security: str, want_id: str) -> str:
+        """A wanted security's one code, as SEC's ticker map writes it (a
+        class `BRK-B`), from its record's tickers and symbols; empty, the
+        reason logged, where it has none or several. NotGranted where the
+        deployment lets this plugin read no instrument record."""
+        if security in self._codes:
+            return self._codes[security]
+        why, code = "", ""
+        try:
+            answer = await self.resolve_instrument(instrument_id=security)
+        except CallFailed as failed:
+            answer, why = None, f"its record was not read: {failed.kind}"
+        if answer is not None and not answer.found:
+            why = "no record"
+        elif answer is not None:
+            codes = sorted(
+                {
+                    re.sub(r"[./]", "-", i.value.strip().upper())
+                    for i in answer.instrument.identifiers
+                    if i.scheme in ("ticker", "symbol") and i.value.strip()
+                }
+            )
+            if len(codes) == 1:
+                code = codes[0]
+            else:
+                why = f"several symbols {', '.join(codes)}" if codes else "no ticker or symbol"
+        if not code:
+            log.info("want %s: %s not covered: %s", want_id, security, why)
+            return ""
+        self._codes[security] = code
+        return code
+
+    async def _wanted_dividends(self, want: ops.ObservationsWantedEvent, security: str) -> str:
+        """Record the dividends a security's issuer declared in the 8-Ks a want
+        asks for; the reason it is declined, or empty where one was recorded."""
+        window = self._window(want)
+        if window is not None and window[1] < FIRST_DAYS[DIVIDENDS]:
+            return "beyond_history"
+        try:
+            code = await self.code_of(security, want.want_id)
+        except NotGranted:
+            return "not_entitled"
+        cik = (await self.tickers()).get(code, "") if code else ""
+        if not cik:
+            if code:
+                log.info("want %s: %s not covered: SEC maps no CIK to %s", want.want_id,
+                         security, code)  # fmt: skip
+            return "not_covered"
+        found = await self._chosen(
+            want,
+            cik,
+            FIRST_DAYS[DIVIDENDS],
+            lambda f: _base(f.form) == "8-K" and any(i in dividends.ITEMS for i in f.items),
+            latest=LATEST_8KS,
+        )
+        if isinstance(found, str):
+            return found
+        read, chosen = found
+        rows: list[CorporateActionAnnounced] = []
+        for each, _ in chosen:
+            try:
+                row = await self._dividend(cik, read, each, security)
+            except Failed as failed:
+                log.warning("want %s: 8-K %s not read: %s", want.want_id, each.accession, failed)
+                continue
+            if row is not None:
+                rows.append(row)
+                if window is None:
+                    break
+        if not rows:
+            return "source_silent"
+        await self.wants.record("corporate_actions", rows, DIVIDENDS, want.want_id)
+        return ""
+
+    async def _dividend(
+        self, cik: str, read: Submissions, each: Stated, security: str
+    ) -> CorporateActionAnnounced | None:
+        """The dividend an 8-K's exhibit 99 declares by the rule, or None,
+        counted where it mentions one without its terms."""
+        index, _ = await self.fetch(
+            edgar.WWW + edgar.filing_path(cik, each.accession), DOCUMENTS_SOURCE
+        )
+        mentioned = False
+        for name in dividends.exhibits_of(index.json()):
+            exhibit, key = await self.fetch(
+                edgar.WWW + edgar.filing_path(cik, each.accession, name), DOCUMENTS_SOURCE
+            )
+            said = dividends.declared_in(exhibit.text)
+            if said is None:
+                mentioned = mentioned or dividends.mentions(exhibit.text)
+                continue
+            issuer = await self.filer_id(read)
+            first, _ = self.raw.first(f"8k:{each.accession}", f"{each.filed:%Y-%m}", key)
+            self.raw.save_firsts()
+            return filings.dividend(
+                security,
+                issuer,
+                Money(said.amount, "USD"),
+                dataset=self.wants.dataset(DIVIDENDS),
+                row_key=f"{each.accession}:{security}",
+                ex_date=said.ex_date,
+                declared_date=said.declared,
+                record_date=said.record,
+                payment_date=said.payable,
+                rule=dividends.RULE,
+                filed_in=filings.ref(each.accession, each.form),
+                valid_from_ns=each.accepted_ns,
+                published_ns=each.accepted_ns,
+                raw=self.plugin.raw_record(first),
+                unconverted=(
+                    [] if issuer else [ops.AsReported(scheme=filings.CIK, code=cik, text=read.name)]
+                ),
+            )
+        self._count("without_terms", each.accession, 1 if mentioned else 0)
+        return None

@@ -11,8 +11,8 @@ plugin's own; then the role's sample data.
   enters its own.
 - `edgar_requests_per_second` -- the plugin's share of SEC's limit of 10
   requests a second: 1 to 10, 5 by default.
-- `edgar_watchlist` -- the companies whose filings are pushed as they
-  arrive, a typed table of one column, each a CIK or a ticker; any other
+- `edgar_watchlist` -- the companies whose filings, facts and 13F reports
+  are pushed as they arrive, a typed table of one column, each a CIK or a ticker; any other
   company's filings are fetched when a reader wants them. The plugin never
   reads positions to choose.
 - `sample_data` -- a developer's setting: the responses committed under
@@ -72,8 +72,8 @@ class Declared:
     edgar_watchlist: list = meridian.setting(  # type: ignore[type-arg]
         "Watchlist",
         description=(
-            "The companies whose filings are recorded as they arrive. Any other company's "
-            "filings are fetched when a reader wants them."
+            "The companies whose filings, facts and 13F reports are recorded as they arrive. "
+            "Any other company's filings are fetched when a reader wants them."
         ),
         columns=[
             meridian.Column(
@@ -88,9 +88,9 @@ class Declared:
     )
     sample_data: bool = meridian.sample_data(
         description=(
-            "Serve the responses committed with the plugin instead of asking SEC: three "
-            "fictitious companies' submissions in EDGAR's layout. Runs without a User-Agent. "
-            "Development deployments only."
+            "Serve the responses committed with the plugin instead of asking SEC: fictitious "
+            "companies' submissions, facts, 13F tables and 8-K exhibits in EDGAR's layouts. "
+            "Runs without a User-Agent. Development deployments only."
         )
     )
 

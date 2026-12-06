@@ -27,6 +27,22 @@ A watchlist row is not a CIK, and SEC's ticker list maps it to no company.
 Correct the row, or use the company's CIK, which EDGAR shows on every
 company page.
 
+## A holding with no security
+
+A 13F named a security your deployment does not hold under its FIGI or
+CUSIP. The holding is recorded with the issuer's name and class as the
+filing gives them, and no security, and the miss is reported. Add the
+security, and the manager's next 13F names it.
+
+## A dividend not recorded
+
+A dividend is recorded only where one paragraph of the 8-K's press release
+states the amount per share in dollars and all four dates: declared,
+ex-dividend, record and payment. An announcement missing one, such as the
+ex-dividend date, records nothing, and the **Served** tab counts it under
+**Not recorded**. A security is read only when it has exactly one ticker or
+symbol that SEC's ticker list maps to a company.
+
 ## A filing appears later than expected
 
 EDGAR publishes a filing once it is accepted. The plugin checks the watchlist

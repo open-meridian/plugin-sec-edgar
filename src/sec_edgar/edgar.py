@@ -1,6 +1,6 @@
 """SEC EDGAR's public JSON, and its stand-in.
 
-Three kinds of request are made, and nothing else, each as JSON:
+These requests are made, and nothing else:
 
 - `https://data.sec.gov/submissions/CIK##########.json` -- a company's
   submissions: its name, tickers and former names, and its most recent
@@ -10,7 +10,14 @@ Three kinds of request are made, and nothing else, each as JSON:
   that answer names under `filings.files`, each with the filings between two
   dates, read only when a reader asks for days before the recent ones;
 - `https://www.sec.gov/files/company_tickers.json` -- the tickers SEC maps to
-  CIKs, read when the watchlist names a ticker, once a day.
+  CIKs, read when the watchlist or a wanted security names a ticker, once a
+  day;
+- `https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json` -- every
+  value a company has reported in XBRL (facts.py);
+- `https://www.sec.gov/Archives/edgar/data/<cik>/<accession>/index.json`
+  -- a filing's documents, then the one read from it: a 13F's information
+  table and, for an amendment, its `primary_doc.xml` (holdings.py), or an
+  8-K's exhibit 99 (dividends.py).
 
 **Who is asking.** SEC asks every automated client to declare a User-Agent
 naming its company and a contact address. The plugin sends the
@@ -23,9 +30,9 @@ setting's rate, never more than SEC's 10 a second, and paused after a 429 or
 a 403.
 
 `SyntheticApi` answers from the responses committed under responses/
-(responses/index.json): three fictitious companies' submissions and the
-ticker map, in EDGAR's own layout, so the tests and sample data run offline
-and the same on any day.
+(responses/index.json): fictitious companies' submissions, facts, 13F
+tables and 8-K exhibits and the ticker map, in EDGAR's own layouts, so the
+tests and sample data run offline and the same on any day.
 """
 
 from __future__ import annotations
@@ -58,6 +65,18 @@ _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z
 
 def submissions_path(cik: str) -> str:
     return f"/submissions/CIK{cik}.json"
+
+
+def facts_path(cik: str) -> str:
+    """A company's XBRL facts, every value it has reported."""
+    return f"/api/xbrl/companyfacts/CIK{cik}.json"
+
+
+def filing_path(cik: str, accession: str, name: str = "index.json") -> str:
+    """One document of a filing in EDGAR's archive, by the filer's CIK (no
+    leading zeros) and the accession number (no dashes): `index.json` lists
+    the filing's documents."""
+    return f"/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{name}"
 
 
 def page_path(name: str) -> str:
@@ -163,7 +182,7 @@ class LiveApi:
             url,
             headers={
                 "User-Agent": self._user_agent,
-                "Accept": "application/json",
+                "Accept": "application/json" if url.endswith(".json") else "*/*",
                 "Accept-Encoding": "gzip",
             },
         )
@@ -197,8 +216,14 @@ class SyntheticApi:
         self.limiter = Limiter()
         held = resources.files(__package__).joinpath("responses")
         index = json.loads(held.joinpath("index.json").read_text(encoding="utf-8"))
+        #: Each address's answer: a JSON answer as its JSON, a document (an
+        #: information table, an exhibit) as its bytes.
         self.answers: dict[str, Any] = {
-            url: json.loads(held.joinpath(name).read_text(encoding="utf-8"))
+            url: (
+                json.loads(held.joinpath(name).read_text(encoding="utf-8"))
+                if name.endswith(".json")
+                else held.joinpath(name).read_bytes()
+            )
             for url, name in index["answers"].items()
         }
         self.asked: list[str] = []
@@ -208,7 +233,9 @@ class SyntheticApi:
         at = self._now()
         if url not in self.answers:
             return Fetched(url, 404, b"<Error><Code>NoSuchKey</Code></Error>", at)
-        return Fetched(url, 200, json.dumps(self.answers[url]).encode(), at)
+        answer = self.answers[url]
+        body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        return Fetched(url, 200, body, at)
 
 
 def api(

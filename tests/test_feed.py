@@ -8,6 +8,7 @@ import json
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from meridian.operations import as_decimal
 from meridian.plugin.v1 import operations_pb2 as ops
 from meridian.receive import Heard
 
@@ -18,13 +19,23 @@ from conftest import (
     ARRIVING,
     AT,
     CONTOSO,
+    DIVIDEND,
+    DIVIDENDS,
     FABRIKAM,
+    FACT,
+    FACTS,
     FILINGS,
+    HOLDINGS,
+    LITWARE,
     NORTHWIND,
+    REPORT,
+    TAILSPIN,
+    UNHELD_CUSIP,
     Arriving,
     feed,
     lake,
     sent,
+    sent_rows,
     want,
 )
 
@@ -291,3 +302,408 @@ def test_a_real_submissions_response_reads_whole_and_in_utc() -> None:
     assert late.accepted_ns == _ns(datetime(2026, 11, 19, 18, 30, 21, tzinfo=NEW_YORK))
     assert earlier.accepted_ns == _ns(datetime(2026, 11, 16, 16, 49, 16, tzinfo=NEW_YORK))
     assert (late.filed, earlier.filed) == (date(2026, 11, 19), date(2026, 11, 16))
+
+
+# ── edgar_facts ─────────────────────────────────────────────────────────
+
+REVENUES = f"{NORTHWIND}:us-gaap:Revenues:USD:2025-07-01:2025-09-30"
+NET_INCOME = f"{NORTHWIND}:us-gaap:NetIncomeLoss:USD:2025-01-01:2025-12-31"
+
+
+def facts_of(recorder: object) -> list[ops.ReportedFact]:
+    return sent_rows(recorder, "RecordReportedFacts")  # type: ignore[arg-type]
+
+
+async def test_a_watched_companys_facts_follow_its_periodic_report(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[NORTHWIND])
+    await work.check()
+    facts = facts_of(recorder)
+    # Five facts and a sixth occurrence: the unit EDGAR states in square feet
+    # is not recorded, but counted.
+    assert len(facts) == 6
+    assert work.status.unread_units == 1
+    assert {f.meta.source.dataset for f in facts} == {FACTS}
+    assert all(
+        [(s.entity_id, s.role) for s in f.meta.subjects]
+        == [("ENT-NORTHWIND", ops.SUBJECT_ROLE_FILER)]
+        for f in facts
+    )
+    # Read once: a second check finds no new 10-K or 10-Q, and asks no facts.
+    await work.check()
+    asked = [u for u in work.api.asked if "companyfacts" in u]  # type: ignore[attr-defined]
+    assert asked == [DATA + "/api/xbrl/companyfacts/CIK0900000001.json"]
+
+
+async def test_a_fact_restated_is_its_next_version_naming_its_filing(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[NORTHWIND]).check()
+    revenues = [f for f in facts_of(recorder) if f.meta.row_key == REVENUES]
+    # In filed order: the 10-Q of 2025 first, then the 10-Q of 2026 restating it.
+    assert [f.filing.accession_number for f in revenues] == [
+        "0000900000-25-000044", "0000900000-26-000038"
+    ]  # fmt: skip
+    assert [f.filing.form for f in revenues] == ["10-Q", "10-Q"]
+    assert [as_decimal(f.amount.amount) for f in revenues] == [126_400_000, 125_000_000]
+    assert {f.amount.currency_code for f in revenues} == {"USD"}
+    first = revenues[0]
+    assert first.concept == "us-gaap:Revenues"
+    assert (first.period_start, first.period_end) == ("2025-07-01", "2025-09-30")
+    # Published as filed: the day's start in New York.
+    filed = _ns(datetime(2025, 11, 6, tzinfo=NEW_YORK))
+    assert [(t.kind, t.at_ns) for t in first.meta.source_times] == [
+        (ops.SOURCE_TIME_KIND_PUBLISHED, filed)
+    ]
+    assert first.meta.raw.key.endswith("-companyfacts-CIK0900000001.json.gz")
+
+
+async def test_a_fact_repeated_is_still_a_version(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[NORTHWIND])
+    await work.check()
+    repeated = [f for f in facts_of(recorder) if f.meta.row_key == NET_INCOME]
+    assert [f.filing.accession_number for f in repeated] == [
+        "0000900000-26-000012", "0000900000-26-000038"
+    ]  # fmt: skip
+    assert repeated[0].amount == repeated[1].amount
+    # Four keys recorded; the restatement and the repeat each a next version.
+    counts = work.wants.sent_to("edgar_facts")
+    assert (counts.recorded, counts.restated, counts.unchanged) == (4, 2, 0)
+
+
+async def test_each_unit_as_its_value(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[NORTHWIND]).check()
+    held = {f.concept: f for f in facts_of(recorder)}
+    eps = held["us-gaap:EarningsPerShareBasic"]
+    # A currency per share is an amount in that currency, never a UnitValue.
+    assert eps.HasField("amount") and not eps.HasField("value")
+    assert str(as_decimal(eps.amount.amount)) == "0.42"
+    assert eps.amount.currency_code == "USD"
+    assert (
+        eps.meta.row_key
+        == f"{NORTHWIND}:us-gaap:EarningsPerShareBasic:USD/shares:2026-07-01:2026-09-30"
+    )
+    shares = held["dei:EntityCommonStockSharesOutstanding"]
+    assert shares.value.unit == ops.VALUE_UNIT_SHARES
+    assert as_decimal(shares.value.value) == 52_000_000
+    assert shares.period_start == "" and shares.period_end == "2026-10-31"
+    assert "us-gaap:AreaOfRealEstateProperty" not in held
+
+
+def test_units_read_and_not_read() -> None:
+    from sec_edgar.facts import unit_of
+
+    assert unit_of("USD") == ("amount", "USD")
+    assert unit_of("EUR/shares") == ("amount", "EUR")
+    assert unit_of("shares") == ("value", ops.VALUE_UNIT_SHARES)
+    assert unit_of("pure") == ("value", ops.VALUE_UNIT_RATIO)
+    assert unit_of("sqft") is None and unit_of("USD/EUR") is None and unit_of("usd") is None
+
+
+async def test_a_companys_facts_are_read_when_wanted(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(
+        want("w-facts", ["ENT-NORTHWIND", "ENT-CONTOSO"], dataset=FACTS, data_type=FACT)
+    )
+    assert len(facts_of(recorder)) == 6
+    assert {p.want_id for p in recorder.on("RecordReportedFacts")} == {"w-facts"}
+    assert not sent(recorder), "no filing was asked for"
+    # Contoso reports no XBRL facts EDGAR holds; a day before 2009 is beyond them.
+    await work.on_observations_wanted(
+        want("w-old", ["ENT-NORTHWIND"], dataset=FACTS, data_type=FACT, day="2008-06-02")
+    )
+    declined = {
+        (d.want_id, s.entity_id): d.reason for d in recorder.on("DeclineWant") for s in d.subjects
+    }
+    assert declined == {
+        ("w-facts", "ENT-CONTOSO"): ops.UNANSWERED_REASON_SOURCE_SILENT,
+        ("w-old", "ENT-NORTHWIND"): ops.UNANSWERED_REASON_BEYOND_HISTORY,
+    }
+    # A day: the facts filed that day alone.
+    await work.on_observations_wanted(
+        want("w-day", ["ENT-NORTHWIND"], dataset=FACTS, data_type=FACT, day="2026-02-26")
+    )
+    day = [f for p in recorder.on("RecordReportedFacts") if p.want_id == "w-day" for f in p.facts]
+    assert {f.filing.accession_number for f in day} == {"0000900000-26-000012"} and len(day) == 1
+
+
+def test_a_long_concept_keeps_its_period_in_the_key() -> None:
+    from sec_edgar.facts import row_key
+
+    concept = "us-gaap:" + "A" * 140
+    key = row_key(NORTHWIND, concept, "USD", "2025-01-01", "2025-12-31")
+    assert len(key) <= 128 and key.endswith(":USD:2025-01-01:2025-12-31")
+    other = row_key(NORTHWIND, concept + "B", "USD", "2025-01-01", "2025-12-31")
+    assert key != other
+
+
+# ── edgar_13f ───────────────────────────────────────────────────────────
+
+Q3_2026 = "0000900004-26-000011"
+Q3_2022 = "0000900004-22-000009"
+
+
+def reports_of(recorder: object) -> list[ops.HoldingsReport]:
+    return sent_rows(recorder, "RecordHoldingsReports")  # type: ignore[arg-type]
+
+
+def holdings_of(recorder: object, accession: str = Q3_2026) -> dict[str, ops.Holding]:
+    rows = sent_rows(recorder, "RecordHoldings")  # type: ignore[arg-type]
+    return {h.meta.row_key.split(":", 1)[1]: h for h in rows if h.report_row_key == accession}
+
+
+async def test_a_watched_managers_13f_is_one_complete_report(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[TAILSPIN])
+    await work.check()
+    reports = {r.meta.row_key: r for r in reports_of(recorder)}
+    # Its two 13F-HRs; the 13F-NT holds no table, so its filing row alone.
+    assert set(reports) == {Q3_2026, Q3_2022}
+    report = reports[Q3_2026]
+    assert report.kind == ops.HOLDINGS_REPORT_KIND_FORM_13F and report.complete
+    assert report.report_date == "2026-09-30"
+    assert (report.filing.accession_number, report.filing.form) == (Q3_2026, "13F-HR")
+    assert report.meta.source.dataset == HOLDINGS
+    assert [(s.entity_id, s.role) for s in report.meta.subjects] == [
+        ("ENT-TAILSPIN", ops.SUBJECT_ROLE_HOLDER)
+    ]
+    assert report.meta.raw.key.endswith(
+        f"-{Q3_2026.replace('-', '')}-tailspin-13f-2026q3-xml.json.gz"
+    )
+    assert "0000900004-26-000004" in {f.filing.accession_number for f in sent(recorder)}
+    # Read once: a second check reads no table again.
+    await work.check()
+    tables = [u for u in work.api.asked if u.endswith(".xml")]  # type: ignore[attr-defined]
+    assert len(tables) == 2
+
+
+async def test_one_holding_per_security_its_rows_summed(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[TAILSPIN])
+    await work.check()
+    held = holdings_of(recorder)
+    # Alpine on two rows (by other manager): one holding, shares and value summed.
+    alpine = held["INS-ALPINE"]
+    assert alpine.report_row_key == Q3_2026
+    assert [(s.entity_id, s.role) for s in alpine.meta.subjects] == [
+        ("ENT-TAILSPIN", ops.SUBJECT_ROLE_HOLDER), ("INS-ALPINE", ops.SUBJECT_ROLE_HELD)
+    ]  # fmt: skip
+    assert alpine.quantity.unit == ops.VALUE_UNIT_SHARES
+    assert as_decimal(alpine.quantity.value) == 30_000
+    assert as_decimal(alpine.market_value.amount) == 1_500_000
+    assert alpine.market_value.currency_code == "USD"
+    # A note held in principal.
+    note = held["INS-BLUEYONDER-NOTE"]
+    assert note.quantity.unit == ops.VALUE_UNIT_PRINCIPAL
+    assert as_decimal(note.quantity.value) == 1_000_000
+    # The put row is not recorded, and counted; the FIGI row resolved by its FIGI.
+    assert set(held) == {"INS-ALPINE", "INS-BLUEYONDER-NOTE", "INS-CONTOSO", "row6"}
+    assert work.status.put_call_rows == 1
+    asked = [[(i.scheme, i.value) for i in p.identifiers] for p in recorder.on("ResolveIdentifier")]
+    assert [("figi", "BBG00000CT01")] in asked
+    assert [("cusip", "000000CT3")] not in asked
+
+
+async def test_a_value_before_2023_is_in_thousands(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[TAILSPIN]).check()
+    alpine = holdings_of(recorder, Q3_2022)["INS-ALPINE"]
+    assert as_decimal(alpine.market_value.amount) == 1_200_000
+
+
+async def test_a_cusip_is_used_as_a_key_and_never_sent(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[TAILSPIN]).check()
+    asked = [[(i.scheme, i.value) for i in p.identifiers] for p in recorder.on("ResolveIdentifier")]
+    assert [("cusip", UNHELD_CUSIP)] in asked
+    unheld = holdings_of(recorder)["row6"]
+    assert [(s.entity_id, s.role) for s in unheld.meta.subjects] == [
+        ("ENT-TAILSPIN", ops.SUBJECT_ROLE_HOLDER)
+    ]
+    assert [(u.scheme, u.code, u.text) for u in unheld.meta.unconverted] == [
+        ("", "", "WIDE WORLD IMPORTERS INC, CL A")
+    ]
+    # No CUSIP anywhere in a sent report or holding.
+    cusips = (b"000000AS1", b"000000BY7", b"000000CT3", UNHELD_CUSIP.encode())
+    for row in (*reports_of(recorder), *sent_rows(recorder, "RecordHoldings")):
+        assert not any(c in row.SerializeToString() for c in cusips)
+    (missed,) = [
+        m for m in recorder.on("ReportMissingInstrument") if m.identifiers[0].scheme == "cusip"
+    ]
+    assert [(i.scheme, i.value) for i in missed.identifiers] == [("cusip", UNHELD_CUSIP)]
+
+
+async def test_a_managers_13f_is_read_when_wanted(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(
+        want("w-13f", ["ENT-TAILSPIN", "ENT-CONTOSO"], dataset=HOLDINGS, data_type=REPORT)
+    )
+    # The latest alone.
+    assert [r.meta.row_key for r in reports_of(recorder)] == [Q3_2026]
+    assert {p.want_id for p in recorder.on("RecordHoldings")} == {"w-13f"}
+    await work.on_observations_wanted(
+        want("w-2022", ["ENT-TAILSPIN"], dataset=HOLDINGS, data_type=REPORT, day="2022-11-14")
+    )
+    assert reports_of(recorder)[-1].meta.row_key == Q3_2022
+    await work.on_observations_wanted(
+        want("w-old", ["ENT-TAILSPIN"], dataset=HOLDINGS, data_type=REPORT, day="2012-02-14")
+    )
+    declined = {
+        (d.want_id, s.entity_id): d.reason for d in recorder.on("DeclineWant") for s in d.subjects
+    }
+    assert declined == {
+        ("w-13f", "ENT-CONTOSO"): ops.UNANSWERED_REASON_SOURCE_SILENT,
+        ("w-old", "ENT-TAILSPIN"): ops.UNANSWERED_REASON_BEYOND_HISTORY,
+    }
+
+
+def test_an_amendment_is_complete_only_as_a_restatement() -> None:
+    from sec_edgar.holdings import complete_of
+
+    def doc(kind: str) -> bytes:
+        return (
+            '<edgarSubmission xmlns="http://www.sec.gov/edgar/thirteenffiler"><formData>'
+            "<coverPage><isAmendment>Y</isAmendment><amendmentInfo>"
+            f"<amendmentType>{kind}</amendmentType></amendmentInfo></coverPage>"
+            "</formData></edgarSubmission>"
+        ).encode()
+
+    assert complete_of("13F-HR", None)
+    assert complete_of("13F-HR/A", doc("RESTATEMENT"))
+    assert not complete_of("13F-HR/A", doc("NEW HOLDINGS"))
+    assert not complete_of("13F-HR/A", None)
+
+
+# ── edgar_dividends ─────────────────────────────────────────────────────
+
+OCTOBER = "0000900005-26-000031"
+SINCE_JULY = _ns(datetime(2026, 7, 1, tzinfo=NEW_YORK))
+UNTIL_NOVEMBER = _ns(datetime(2026, 11, 1, tzinfo=NEW_YORK))
+
+
+def actions_of(recorder: object) -> list[ops.CorporateActionAnnounced]:
+    return sent_rows(recorder, "RecordCorporateActions")  # type: ignore[arg-type]
+
+
+def dividends_wanted(want_id: str, subjects: list[str], **kw: object) -> Heard:  # type: ignore[type-arg]
+    return want(want_id, subjects, dataset=DIVIDENDS, data_type=DIVIDEND, **kw)  # type: ignore[arg-type]
+
+
+async def test_a_dividend_declared_with_its_four_dates(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(
+        dividends_wanted(
+            "w-div", ["INS-LITWARE-B"], valid_from_ns=SINCE_JULY, valid_until_ns=UNTIL_NOVEMBER
+        )
+    )
+    # Two 8-Ks with item 8.01 read: July's states no ex-date, so records nothing.
+    (row,) = actions_of(recorder)
+    assert work.status.without_terms == 1
+    assert row.kind == ops.CORPORATE_ACTION_KIND_CASH_DIVIDEND
+    assert str(as_decimal(row.amount_per_share.amount)) == "0.36"
+    assert row.amount_per_share.currency_code == "USD"
+    assert (row.declared_date, row.ex_date, row.record_date, row.payment_date) == (
+        "2026-10-21", "2026-11-19", "2026-11-19", "2026-12-10"
+    )  # fmt: skip
+    assert (row.rule.definition, row.rule.version) == ("edgar_8k_dividend", 1)
+    assert (row.filing.accession_number, row.filing.form) == (OCTOBER, "8-K")
+    assert row.meta.row_key == f"{OCTOBER}:INS-LITWARE-B"
+    assert row.meta.source.dataset == DIVIDENDS
+    assert [(s.entity_id, s.role) for s in row.meta.subjects] == [
+        ("INS-LITWARE-B", ops.SUBJECT_ROLE_SUBJECT), ("ENT-LITWARE", ops.SUBJECT_ROLE_ISSUER)
+    ]  # fmt: skip
+    assert row.meta.raw.key.endswith("-000090000526000031-lw-ex991-20261021-htm.json.gz")
+    assert {p.want_id for p in recorder.on("RecordCorporateActions")} == {"w-div"}
+    # Its ticker, written as SEC's map writes a class, found the issuer's CIK.
+    assert DATA + submissions_path(LITWARE) in work.api.asked  # type: ignore[attr-defined]
+    # The latest: October's.
+    await work.on_observations_wanted(dividends_wanted("w-latest", ["INS-LITWARE-B"]))
+    assert actions_of(recorder)[-1].meta.row_key == f"{OCTOBER}:INS-LITWARE-B"
+
+
+async def test_what_dividends_are_declined_and_why(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(
+        dividends_wanted("w-1", ["INS-UNKNOWN", "INS-ALPINE"], day="2026-10-22")
+    )
+    await work.on_observations_wanted(dividends_wanted("w-2", ["INS-LITWARE-B"], day="2000-05-01"))
+    await work.on_observations_wanted(dividends_wanted("w-3", ["INS-LITWARE-B"], day="2026-07-23"))
+    declined = {
+        (d.want_id, s.entity_id): d.reason for d in recorder.on("DeclineWant") for s in d.subjects
+    }
+    assert declined == {
+        # No record; a record with no ticker or symbol.
+        ("w-1", "INS-UNKNOWN"): ops.UNANSWERED_REASON_NOT_COVERED,
+        ("w-1", "INS-ALPINE"): ops.UNANSWERED_REASON_NOT_COVERED,
+        ("w-2", "INS-LITWARE-B"): ops.UNANSWERED_REASON_BEYOND_HISTORY,
+        # July's 8-K states no ex-date: never inferred.
+        ("w-3", "INS-LITWARE-B"): ops.UNANSWERED_REASON_SOURCE_SILENT,
+    }
+    assert not actions_of(recorder)
+
+
+async def test_dividends_are_never_pushed(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[LITWARE]).check()
+    assert not actions_of(recorder)
+
+
+def test_the_rule_reads_one_paragraph_stating_all_four_dates() -> None:
+    from sec_edgar.dividends import RULE, declared_in
+
+    assert RULE == ("edgar_8k_dividend", 1)
+    said = declared_in(
+        "<p>On Feb. 3, 2026, the Board declared a dividend of $1.05 per common share, payable "
+        "March 12, 2026 to stockholders of record on February 20, 2026. The ex-dividend date "
+        "is February 20, 2026.</p><p>Revenue was a record.</p>"
+    )
+    assert said is not None
+    assert (str(said.amount), said.declared, said.ex_date, said.record, said.payable) == (
+        "1.05", date(2026, 2, 3), date(2026, 2, 20), date(2026, 2, 20), date(2026, 3, 12)
+    )  # fmt: skip
+    # The dates split across paragraphs: not one statement.
+    assert (
+        declared_in(
+            "<p>The Board declared on May 1, 2026 a dividend of $0.10 per share, payable June 1, "
+            "2026.</p><p>Record date: May 15, 2026; ex-dividend date: May 15, 2026.</p>"
+        )
+        is None
+    )
+    # Two amounts: which is the dividend is not stated plainly.
+    assert (
+        declared_in(
+            "<p>On May 1, 2026 the Board declared a dividend of $0.10 per share, up from $0.08 per "
+            "share, payable June 1, 2026 to holders of record on May 15, 2026; ex-dividend date "
+            "May 15, 2026.</p>"
+        )
+        is None
+    )
+
+
+# ── what was not recorded ───────────────────────────────────────────────
+
+
+async def test_a_document_read_again_is_not_counted_again(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder, watchlist=[NORTHWIND, TAILSPIN])
+    await work.check()
+    for again in ("a", "b"):
+        await work.on_observations_wanted(
+            want(f"w-13f-{again}", ["ENT-TAILSPIN"], dataset=HOLDINGS, data_type=REPORT)
+        )
+        await work.on_observations_wanted(
+            want(f"w-fact-{again}", ["ENT-NORTHWIND"], dataset=FACTS, data_type=FACT)
+        )
+        await work.on_observations_wanted(
+            want(f"w-div-{again}", ["INS-LITWARE-B"], dataset=DIVIDENDS, data_type=DIVIDEND,
+                 valid_from_ns=SINCE_JULY, valid_until_ns=UNTIL_NOVEMBER)
+        )  # fmt: skip
+    # Each document's rows not recorded are counted once, however often read.
+    assert work.status.put_call_rows == 1
+    assert work.status.unread_units == 1
+    assert work.status.without_terms == 1

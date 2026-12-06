@@ -1,0 +1,123 @@
+{
+ "cik": 900000001,
+ "entityName": "Northwind Instruments Corp",
+ "facts": {
+  "dei": {
+   "EntityCommonStockSharesOutstanding": {
+    "label": "Entity Common Stock, Shares Outstanding",
+    "description": "Number of shares of common stock outstanding.",
+    "units": {
+     "shares": [
+      {
+       "end": "2026-10-31",
+       "val": 52000000,
+       "accn": "0000900000-26-000038",
+       "fy": 2026,
+       "fp": "Q3",
+       "form": "10-Q",
+       "filed": "2026-11-05",
+       "frame": "CY2026Q3I"
+      }
+     ]
+    }
+   }
+  },
+  "us-gaap": {
+   "Revenues": {
+    "label": "Revenues",
+    "description": "Revenue recognized.",
+    "units": {
+     "USD": [
+      {
+       "start": "2025-07-01",
+       "end": "2025-09-30",
+       "val": 125000000,
+       "accn": "0000900000-26-000038",
+       "fy": 2026,
+       "fp": "Q3",
+       "form": "10-Q",
+       "filed": "2026-11-05"
+      },
+      {
+       "start": "2025-07-01",
+       "end": "2025-09-30",
+       "val": 126400000,
+       "accn": "0000900000-25-000044",
+       "fy": 2025,
+       "fp": "Q3",
+       "form": "10-Q",
+       "filed": "2025-11-06",
+       "frame": "CY2025Q3"
+      }
+     ]
+    }
+   },
+   "NetIncomeLoss": {
+    "label": "Net Income (Loss)",
+    "description": "Profit or loss.",
+    "units": {
+     "USD": [
+      {
+       "start": "2025-01-01",
+       "end": "2025-12-31",
+       "val": 40000000,
+       "accn": "0000900000-26-000012",
+       "fy": 2025,
+       "fp": "FY",
+       "form": "10-K",
+       "filed": "2026-02-26",
+       "frame": "CY2025"
+      },
+      {
+       "start": "2025-01-01",
+       "end": "2025-12-31",
+       "val": 40000000,
+       "accn": "0000900000-26-000038",
+       "fy": 2026,
+       "fp": "Q3",
+       "form": "10-Q",
+       "filed": "2026-11-05"
+      }
+     ]
+    }
+   },
+   "EarningsPerShareBasic": {
+    "label": "Earnings Per Share, Basic",
+    "description": "Basic EPS.",
+    "units": {
+     "USD/shares": [
+      {
+       "start": "2026-07-01",
+       "end": "2026-09-30",
+       "val": 0.42,
+       "accn": "0000900000-26-000038",
+       "fy": 2026,
+       "fp": "Q3",
+       "form": "10-Q",
+       "filed": "2026-11-05",
+       "frame": "CY2026Q3"
+      }
+     ]
+    }
+   },
+   "AreaOfRealEstateProperty": {
+    "label": "Area of Real Estate Property",
+    "description": "Area of a property.",
+    "units": {
+     "sqft": [
+      {
+       "end": "2025-12-31",
+       "val": 120000,
+       "accn": "0000900000-26-000012",
+       "fy": 2025,
+       "fp": "FY",
+       "form": "10-K",
+       "filed": "2026-02-26",
+       "frame": "CY2025Q4I"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

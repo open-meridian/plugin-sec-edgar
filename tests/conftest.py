@@ -28,12 +28,36 @@ FILING = "meridian.v1.Filing"
 #: The User-Agent the tests declare: a placeholder, never a person's address.
 USER_AGENT = "Example Co admin@example.com"
 
-#: The three fictitious companies the committed responses hold.
-NORTHWIND = "0900000001"  # renamed twice; an older page of submissions
+#: The fictitious companies the committed responses hold.
+NORTHWIND = "0900000001"  # renamed twice; an older page of submissions; XBRL facts
 CONTOSO = "0900000002"
 FABRIKAM = "0900000003"  # on no watchlist: fetched when wanted
+TAILSPIN = "0900000004"  # a manager filing 13Fs
+LITWARE = "0900000005"  # an issuer declaring dividends in 8-K exhibits
 #: The deployment's company record for each, by CIK.
-COMPANIES = {NORTHWIND: "ENT-NORTHWIND", CONTOSO: "ENT-CONTOSO", FABRIKAM: "ENT-FABRIKAM"}
+COMPANIES = {
+    NORTHWIND: "ENT-NORTHWIND",
+    CONTOSO: "ENT-CONTOSO",
+    FABRIKAM: "ENT-FABRIKAM",
+    TAILSPIN: "ENT-TAILSPIN",
+    LITWARE: "ENT-LITWARE",
+}
+FACTS = f"{INSTANCE}:edgar_facts"
+HOLDINGS = f"{INSTANCE}:edgar_13f"
+DIVIDENDS = f"{INSTANCE}:edgar_dividends"
+FACT = "meridian.v1.ReportedFact"
+REPORT = "meridian.v1.HoldingsReport"
+DIVIDEND = "meridian.v1.CorporateActionAnnounced"
+#: The deployment's instrument records: the securities Tailspin's 13F names,
+#: by CUSIP or FIGI, and Litware's Class B shares by ticker. Wide World
+#: Importers' CUSIP (000000WW9) is held by none.
+INSTRUMENTS = {
+    "INS-ALPINE": [ops.Identifier(scheme="cusip", value="000000AS1")],
+    "INS-BLUEYONDER-NOTE": [ops.Identifier(scheme="cusip", value="000000BY7")],
+    "INS-CONTOSO": [ops.Identifier(scheme="figi", value="BBG00000CT01")],
+    "INS-LITWARE-B": [ops.Identifier(scheme="ticker", value="ZZLW.B", source="nasdaq")],
+}
+UNHELD_CUSIP = "000000WW9"
 
 #: A filing Contoso makes while the plugin runs.
 ARRIVING = "0001193125-26-305500"
@@ -61,6 +85,44 @@ def companies(recorder: Recorder, held: dict[str, str] | None = None) -> dict[st
 
     recorder.answer("ResolveCompany", resolve)
     return records
+
+
+def instruments(recorder: Recorder, held: dict[str, list[ops.Identifier]] | None = None) -> None:
+    """The deployment's instrument records, answering ResolveIdentifier with
+    the one record an identifier meets and not found otherwise -- a CUSIP or
+    a FIGI alone states too little for a record to be minted -- and
+    ResolveInstrument by ID."""
+    records = INSTRUMENTS if held is None else held
+
+    def resolve(params: ops.ResolveIdentifierParams) -> ops.ResolveIdentifierResult:
+        given = {(i.scheme, i.value) for i in params.identifiers}
+        for instrument, identifiers in records.items():
+            if given & {(i.scheme, i.value) for i in identifiers}:
+                return ops.ResolveIdentifierResult(found=True, instrument_id=instrument)
+        return ops.ResolveIdentifierResult(found=False, miss_reason=ops.MISS_REASON_NOT_FOUND)
+
+    def read(params: ops.ResolveInstrumentParams) -> ops.ResolveInstrumentResult:
+        if params.instrument_id not in records:
+            return ops.ResolveInstrumentResult(found=False)
+        return ops.ResolveInstrumentResult(
+            found=True,
+            instrument=ops.InstrumentRecord(
+                instrument_id=params.instrument_id, identifiers=records[params.instrument_id]
+            ),
+        )
+
+    recorder.answer("ResolveIdentifier", resolve)
+    recorder.answer("ResolveInstrument", read)
+
+
+#: Each filings-slice kind the lake records, by its row: the operation's
+#: rows, and its result.
+RECORDED = {
+    "RecordReportedFacts": ("facts", ops.RecordReportedFactsResult),
+    "RecordHoldingsReports": ("reports", ops.RecordHoldingsReportsResult),
+    "RecordHoldings": ("holdings", ops.RecordHoldingsResult),
+    "RecordCorporateActions": ("actions", ops.RecordCorporateActionsResult),
+}
 
 
 def lake(held: dict[str, str] | None = None) -> Lake:
@@ -94,7 +156,34 @@ def lake(held: dict[str, str] | None = None) -> Lake:
         return done
 
     recorder.answer("RecordFilings", recorded)
+    instruments(recorder)
+
+    def versioned(field: str, result: Any) -> Any:
+        def record(params: Any) -> Any:
+            done = result()
+            for row in getattr(params, field):
+                stated = row.SerializeToString(deterministic=True)
+                was = versions.get(f"{field}:{row.meta.row_key}")
+                if was is None:
+                    done.recorded += 1
+                elif was == (stated,):
+                    done.unchanged += 1
+                else:
+                    done.restated += 1
+                versions[f"{field}:{row.meta.row_key}"] = (stated,)
+            return done
+
+        return record
+
+    for row, (field, result) in RECORDED.items():
+        recorder.answer(row, versioned(field, result))
     return recorder
+
+
+def sent_rows(recorder: Recorder, row: str) -> list[Any]:
+    """Every row of a filings-slice kind sent, in the order sent."""
+    field = RECORDED[row][0]
+    return [each for params in recorder.on(row) for each in getattr(params, field)]
 
 
 def sent(recorder: Recorder) -> list[ops.Filing]:

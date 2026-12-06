@@ -8,7 +8,7 @@ the version declares.
 | Section | For |
 |---|---|
 | [Overview](overview.md) | What it does, what it records, and what it never does |
-| [Setup](setup.md) | The User-Agent, the rate, the watchlist and the dataset's licence |
+| [Setup](setup.md) | The User-Agent, the rate, the watchlist and the datasets' licences |
 | [Pages](pages.md) | Each page, who opens it and what it is for |
 | [Troubleshooting](troubleshooting.md) | What each state means, and what to do |
 | [Terms](terms.md) | SEC's terms in brief, and your due diligence |
