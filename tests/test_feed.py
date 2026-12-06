@@ -19,11 +19,14 @@ from conftest import (
     ARRIVING,
     AT,
     CONTOSO,
+    DIVIDEND,
+    DIVIDENDS,
     FABRIKAM,
     FACT,
     FACTS,
     FILINGS,
     HOLDINGS,
+    LITWARE,
     NORTHWIND,
     REPORT,
     TAILSPIN,
@@ -572,3 +575,111 @@ def test_an_amendment_is_complete_only_as_a_restatement() -> None:
     assert complete_of("13F-HR/A", doc("RESTATEMENT"))
     assert not complete_of("13F-HR/A", doc("NEW HOLDINGS"))
     assert not complete_of("13F-HR/A", None)
+
+
+# ── edgar_dividends ─────────────────────────────────────────────────────
+
+OCTOBER = "0000900005-26-000031"
+SINCE_JULY = _ns(datetime(2026, 7, 1, tzinfo=NEW_YORK))
+UNTIL_NOVEMBER = _ns(datetime(2026, 11, 1, tzinfo=NEW_YORK))
+
+
+def actions_of(recorder: object) -> list[ops.CorporateActionAnnounced]:
+    return sent_rows(recorder, "RecordCorporateActions")  # type: ignore[arg-type]
+
+
+def dividends_wanted(want_id: str, subjects: list[str], **kw: object) -> Heard:  # type: ignore[type-arg]
+    return want(want_id, subjects, dataset=DIVIDENDS, data_type=DIVIDEND, **kw)  # type: ignore[arg-type]
+
+
+async def test_a_dividend_declared_with_its_four_dates(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(
+        dividends_wanted(
+            "w-div", ["INS-LITWARE-B"], valid_from_ns=SINCE_JULY, valid_until_ns=UNTIL_NOVEMBER
+        )
+    )
+    # Two 8-Ks with item 8.01 read: July's states no ex-date, so records nothing.
+    (row,) = actions_of(recorder)
+    assert work.status.without_terms == 1
+    assert row.kind == ops.CORPORATE_ACTION_KIND_CASH_DIVIDEND
+    assert str(as_decimal(row.amount_per_share.amount)) == "0.36"
+    assert row.amount_per_share.currency_code == "USD"
+    assert (row.declared_date, row.ex_date, row.record_date, row.payment_date) == (
+        "2026-10-21", "2026-11-19", "2026-11-19", "2026-12-10"
+    )  # fmt: skip
+    assert (row.rule.definition, row.rule.version) == ("edgar_8k_dividend", 1)
+    assert (row.filing.accession_number, row.filing.form) == (OCTOBER, "8-K")
+    assert row.meta.row_key == f"{OCTOBER}:INS-LITWARE-B"
+    assert row.meta.source.dataset == DIVIDENDS
+    assert [(s.entity_id, s.role) for s in row.meta.subjects] == [
+        ("INS-LITWARE-B", ops.SUBJECT_ROLE_SUBJECT), ("ENT-LITWARE", ops.SUBJECT_ROLE_ISSUER)
+    ]  # fmt: skip
+    assert row.meta.raw.key.endswith("-000090000526000031-lw-ex991-20261021-htm.json.gz")
+    assert {p.want_id for p in recorder.on("RecordCorporateActions")} == {"w-div"}
+    # Its ticker, written as SEC's map writes a class, found the issuer's CIK.
+    assert DATA + submissions_path(LITWARE) in work.api.asked  # type: ignore[attr-defined]
+    # The latest: October's.
+    await work.on_observations_wanted(dividends_wanted("w-latest", ["INS-LITWARE-B"]))
+    assert actions_of(recorder)[-1].meta.row_key == f"{OCTOBER}:INS-LITWARE-B"
+
+
+async def test_what_dividends_are_declined_and_why(tmp_path: Path) -> None:
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(
+        dividends_wanted("w-1", ["INS-UNKNOWN", "INS-ALPINE"], day="2026-10-22")
+    )
+    await work.on_observations_wanted(dividends_wanted("w-2", ["INS-LITWARE-B"], day="2000-05-01"))
+    await work.on_observations_wanted(dividends_wanted("w-3", ["INS-LITWARE-B"], day="2026-07-23"))
+    declined = {
+        (d.want_id, s.entity_id): d.reason for d in recorder.on("DeclineWant") for s in d.subjects
+    }
+    assert declined == {
+        # No record; a record with no ticker or symbol.
+        ("w-1", "INS-UNKNOWN"): ops.UNANSWERED_REASON_NOT_COVERED,
+        ("w-1", "INS-ALPINE"): ops.UNANSWERED_REASON_NOT_COVERED,
+        ("w-2", "INS-LITWARE-B"): ops.UNANSWERED_REASON_BEYOND_HISTORY,
+        # July's 8-K states no ex-date: never inferred.
+        ("w-3", "INS-LITWARE-B"): ops.UNANSWERED_REASON_SOURCE_SILENT,
+    }
+    assert not actions_of(recorder)
+
+
+async def test_dividends_are_never_pushed(tmp_path: Path) -> None:
+    recorder = lake()
+    await feed(tmp_path, recorder, watchlist=[LITWARE]).check()
+    assert not actions_of(recorder)
+
+
+def test_the_rule_reads_one_paragraph_stating_all_four_dates() -> None:
+    from sec_edgar.dividends import RULE, declared_in
+
+    assert RULE == ("edgar_8k_dividend", 1)
+    said = declared_in(
+        "<p>On Feb. 3, 2026, the Board declared a dividend of $1.05 per common share, payable "
+        "March 12, 2026 to stockholders of record on February 20, 2026. The ex-dividend date "
+        "is February 20, 2026.</p><p>Revenue was a record.</p>"
+    )
+    assert said is not None
+    assert (str(said.amount), said.declared, said.ex_date, said.record, said.payable) == (
+        "1.05", date(2026, 2, 3), date(2026, 2, 20), date(2026, 2, 20), date(2026, 3, 12)
+    )  # fmt: skip
+    # The dates split across paragraphs: not one statement.
+    assert (
+        declared_in(
+            "<p>The Board declared on May 1, 2026 a dividend of $0.10 per share, payable June 1, "
+            "2026.</p><p>Record date: May 15, 2026; ex-dividend date: May 15, 2026.</p>"
+        )
+        is None
+    )
+    # Two amounts: which is the dividend is not stated plainly.
+    assert (
+        declared_in(
+            "<p>On May 1, 2026 the Board declared a dividend of $0.10 per share, up from $0.08 per "
+            "share, payable June 1, 2026 to holders of record on May 15, 2026; ex-dividend date "
+            "May 15, 2026.</p>"
+        )
+        is None
+    )

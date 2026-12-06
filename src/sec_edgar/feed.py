@@ -37,6 +37,7 @@ company `not_entitled` while the User-Agent is missing or malformed.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -44,14 +45,30 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import meridian
-from meridian.errors import CallFailed
-from meridian.operations import Filing, Holding, Money, ReportedFact, UnitValue
+from meridian.errors import CallFailed, NotGranted
+from meridian.operations import (
+    CorporateActionAnnounced,
+    Filing,
+    Holding,
+    Money,
+    ReportedFact,
+    UnitValue,
+)
 from meridian.plugin.v1 import operations_pb2 as ops
 from meridian.roles import Latency, data
 from meridian.roles.data import filings
 
-from . import edgar, facts, holdings
-from .declared import DAY_TIME_ZONE, FACTS, FILINGS, FIRST_DAYS, HOLDINGS, KEYS, TYPES
+from . import dividends, edgar, facts, holdings
+from .declared import (
+    DAY_TIME_ZONE,
+    DIVIDENDS,
+    FACTS,
+    FILINGS,
+    FIRST_DAYS,
+    HOLDINGS,
+    KEYS,
+    TYPES,
+)
 from .raw import RawStore
 
 log = logging.getLogger("sec_edgar")
@@ -74,6 +91,8 @@ MOST_FACTS = 50_000
 PERIODIC = ("10-K", "10-Q", "20-F", "40-F")
 #: A manager's report of its holdings with an information table.
 THIRTEEN_F = "13F-HR"
+#: How many of a company's latest 8-Ks are read for its latest dividend.
+LATEST_8KS = 8
 
 
 def _ns(moment: datetime) -> int:
@@ -275,6 +294,8 @@ class Status:
     #: and 13F rows for a put or a call.
     unread_units: int = 0
     put_call_rows: int = 0
+    #: 8-K exhibits read that mention a dividend and state none by the rule.
+    without_terms: int = 0
 
 
 class Failed(Exception):  # noqa: N818 - what an answer was
@@ -333,6 +354,8 @@ class Feed(data.Role):
         #: each identifier reported missing in this process.
         self._securities: dict[tuple[str, str], str] = {}
         self._missed: set[tuple[str, str]] = set()
+        #: Each wanted security's code, by its record, once found.
+        self._codes: dict[str, str] = {}
 
     def use(self, api: edgar.Api, watchlist: Sequence[str], waiting: str) -> None:
         """Read from `api` from now on, keeping `watchlist` current: the
@@ -666,6 +689,10 @@ class Feed(data.Role):
             return {s: "not_covered" for s in subjects}
         if self.waiting:
             return {s: "not_entitled" for s in subjects}
+        if key == DIVIDENDS:
+            return {
+                s: reason for s in subjects if (reason := await self._wanted_dividends(want, s))
+            }
         record = {
             FILINGS: self._record_company,
             FACTS: self._wanted_facts,
@@ -796,7 +823,8 @@ class Feed(data.Role):
         want: ops.ObservationsWantedEvent,
         cik: str,
         first_day: date = FIRST_DAY,
-        forms: Callable[[str], bool] = lambda _: True,
+        forms: Callable[[Stated], bool] = lambda _: True,
+        latest: int = 1,
     ) -> tuple[Submissions, list[tuple[Stated, str]]] | str:
         """A company's submissions and the filings of `forms` a want asks for,
         each with the answer it was read from -- the latest alone where it
@@ -808,9 +836,9 @@ class Feed(data.Role):
             log.warning("want %s: CIK %s not read: %s", want.want_id, cik, failed)
             return "source_silent"
         window = self._window(want)
-        listed = [f for f in read.filings if forms(f.form)]
+        listed = [f for f in read.filings if forms(f)]
         if window is None:
-            chosen = [(listed[0], key)] if listed else []
+            chosen = [(f, key) for f in listed[:latest]]
         else:
             start, end = window
             if end < first_day:
@@ -827,7 +855,7 @@ class Feed(data.Role):
                         log.warning("want %s: %s not read: %s", want.want_id, page.name, failed)
                         continue
                     chosen.extend(
-                        (f, page_key) for f in stated if forms(f.form) and self._asked(want, f)
+                        (f, page_key) for f in stated if forms(f) and self._asked(want, f)
                     )
         if not chosen:
             first = min([p.first for p in read.pages] + [f.filed for f in read.filings[-1:]],
@@ -859,7 +887,7 @@ class Feed(data.Role):
         """Record a manager's 13Fs that a want asks for; the reason it is
         declined, or empty where a report was recorded."""
         found = await self._chosen(
-            want, cik, FIRST_DAYS[HOLDINGS], lambda form: _base(form) == THIRTEEN_F
+            want, cik, FIRST_DAYS[HOLDINGS], lambda f: _base(f.form) == THIRTEEN_F
         )
         if isinstance(found, str):
             return found
@@ -979,3 +1007,122 @@ class Feed(data.Role):
                 source=SOURCE, identifiers=[identifier], as_of_ns=_ns(self.now()), reason=reason
             )
         return found
+
+    # ── edgar_dividends ─────────────────────────────────────────────────
+
+    async def code_of(self, security: str, want_id: str) -> str:
+        """A wanted security's one code, as SEC's ticker map writes it (a
+        class `BRK-B`), from its record's tickers and symbols; empty, the
+        reason logged, where it has none or several. NotGranted where the
+        deployment lets this plugin read no instrument record."""
+        if security in self._codes:
+            return self._codes[security]
+        why, code = "", ""
+        try:
+            answer = await self.resolve_instrument(instrument_id=security)
+        except CallFailed as failed:
+            answer, why = None, f"its record was not read: {failed.kind}"
+        if answer is not None and not answer.found:
+            why = "no record"
+        elif answer is not None:
+            codes = sorted(
+                {
+                    re.sub(r"[./]", "-", i.value.strip().upper())
+                    for i in answer.instrument.identifiers
+                    if i.scheme in ("ticker", "symbol") and i.value.strip()
+                }
+            )
+            if len(codes) == 1:
+                code = codes[0]
+            else:
+                why = f"several symbols {', '.join(codes)}" if codes else "no ticker or symbol"
+        if not code:
+            log.info("want %s: %s not covered: %s", want_id, security, why)
+            return ""
+        self._codes[security] = code
+        return code
+
+    async def _wanted_dividends(self, want: ops.ObservationsWantedEvent, security: str) -> str:
+        """Record the dividends a security's issuer declared in the 8-Ks a want
+        asks for; the reason it is declined, or empty where one was recorded."""
+        window = self._window(want)
+        if window is not None and window[1] < FIRST_DAYS[DIVIDENDS]:
+            return "beyond_history"
+        try:
+            code = await self.code_of(security, want.want_id)
+        except NotGranted:
+            return "not_entitled"
+        cik = (await self.tickers()).get(code, "") if code else ""
+        if not cik:
+            if code:
+                log.info("want %s: %s not covered: SEC maps no CIK to %s", want.want_id,
+                         security, code)  # fmt: skip
+            return "not_covered"
+        found = await self._chosen(
+            want,
+            cik,
+            FIRST_DAYS[DIVIDENDS],
+            lambda f: _base(f.form) == "8-K" and any(i in dividends.ITEMS for i in f.items),
+            latest=LATEST_8KS,
+        )
+        if isinstance(found, str):
+            return found
+        read, chosen = found
+        rows: list[CorporateActionAnnounced] = []
+        for each, _ in chosen:
+            try:
+                row = await self._dividend(cik, read, each, security)
+            except Failed as failed:
+                log.warning("want %s: 8-K %s not read: %s", want.want_id, each.accession, failed)
+                continue
+            if row is not None:
+                rows.append(row)
+                if window is None:
+                    break
+        if not rows:
+            return "source_silent"
+        await self.wants.record("corporate_actions", rows, DIVIDENDS, want.want_id)
+        return ""
+
+    async def _dividend(
+        self, cik: str, read: Submissions, each: Stated, security: str
+    ) -> CorporateActionAnnounced | None:
+        """The dividend an 8-K's exhibit 99 declares by the rule, or None,
+        counted where it mentions one without its terms."""
+        index, _ = await self.fetch(
+            edgar.WWW + edgar.filing_path(cik, each.accession), DOCUMENTS_SOURCE
+        )
+        mentioned = False
+        for name in dividends.exhibits_of(index.json()):
+            exhibit, key = await self.fetch(
+                edgar.WWW + edgar.filing_path(cik, each.accession, name), DOCUMENTS_SOURCE
+            )
+            said = dividends.declared_in(exhibit.text)
+            if said is None:
+                mentioned = mentioned or dividends.mentions(exhibit.text)
+                continue
+            issuer = await self.filer_id(read)
+            first, _ = self.raw.first(f"8k:{each.accession}", f"{each.filed:%Y-%m}", key)
+            self.raw.save_firsts()
+            return filings.dividend(
+                security,
+                issuer,
+                Money(said.amount, "USD"),
+                dataset=self.wants.dataset(DIVIDENDS),
+                row_key=f"{each.accession}:{security}",
+                ex_date=said.ex_date,
+                declared_date=said.declared,
+                record_date=said.record,
+                payment_date=said.payable,
+                rule=dividends.RULE,
+                filed_in=filings.ref(each.accession, each.form),
+                valid_from_ns=each.accepted_ns,
+                published_ns=each.accepted_ns,
+                raw=self.plugin.raw_record(first),
+                unconverted=(
+                    [] if issuer else [ops.AsReported(scheme=filings.CIK, code=cik, text=read.name)]
+                ),
+            )
+        if mentioned:
+            self.status.without_terms += 1
+        return None
