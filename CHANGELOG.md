@@ -2,7 +2,7 @@
 
 ## 0.2.1
 
-- Changed: the User-Agent setting's description, reworded so the plugin registry's text screen accepts it.
+- Changed: the User-Agent setting's description is reworded.
 
 ## 0.2.0
 

@@ -54,8 +54,7 @@ class Declared:
         "User-Agent",
         required=True,
         description=(
-            "Your company's name and a contact address for SEC, in the form "
-            "Example Co admin@example.com. "
+            "Your company's name and a contact address, as Example Co admin@example.com. "
             "SEC asks every automated client to declare one, and refuses those that do not."
         ),
     )
