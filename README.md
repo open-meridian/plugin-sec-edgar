@@ -28,7 +28,7 @@ declares, `data`, once a deployment admin approves it.
 ## Use it
 
     meridian plugin upload
-    meridian plugin launch sec-edgar 0.2.1 --instance sec-edgar
+    meridian plugin launch sec-edgar 0.2.2 --instance sec-edgar
 
 Then, in the dashboard: set **User-Agent** (`Example Co admin@example.com`,
 your own), optionally the rate and the watchlist; license the datasets you

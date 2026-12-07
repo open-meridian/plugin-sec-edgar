@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- Changed: a facts want's companies past its 50,000 facts are declined as not covered, not as silent.
+
 ## 0.2.1
 
 - Changed: the User-Agent setting's description is reworded.

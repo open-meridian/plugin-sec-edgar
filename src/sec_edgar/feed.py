@@ -5,7 +5,8 @@ lake wants them, through the SDK's filings helpers
 
 **Four datasets.** `edgar_filings` (below); `edgar_facts`, a company's XBRL
 facts (facts.py), read for a watched company after each new 10-K, 10-Q,
-20-F or 40-F, or when wanted, at most 50,000 to one want; `edgar_13f`, a
+20-F or 40-F, or when wanted, at most 50,000 to one want, and the want's
+companies past them declined `not_covered`; `edgar_13f`, a
 manager's 13F report and its holdings (holdings.py), read for a watched
 manager's new 13F-HR, or when wanted, each security resolved by its FIGI or
 else its CUSIP as a key and never minted, and the CUSIP never put on a row;
@@ -95,7 +96,8 @@ LAGS = 2000
 MOST_FILINGS = 5000
 #: How long the ticker map is kept before it is read again, in seconds.
 TICKERS_SECONDS = 86_400
-#: The most facts one want is answered with; the rest declined.
+#: The most facts one want is answered with; the companies past them
+#: declined `not_covered`.
 MOST_FACTS = 50_000
 #: The reports after which a watched company's facts are read again; an
 #: amendment (`/A`) is its form's.
@@ -739,9 +741,10 @@ class Feed(data.Role):
         if window is not None and window[1] < FIRST_DAYS[FACTS]:
             return "beyond_history"
         if self._budget <= 0:
-            log.info("want %s: CIK %s declined: %d facts already sent", want.want_id, cik,
+            log.info("want %s: CIK %s declined not_covered: the want was already sent the "
+                     "%d facts one want is answered with", want.want_id, cik,
                      MOST_FACTS)  # fmt: skip
-            return "source_silent"
+            return "not_covered"
         try:
             sent = await self._record_facts(cik, None, window, want.want_id)
         except Failed as failed:

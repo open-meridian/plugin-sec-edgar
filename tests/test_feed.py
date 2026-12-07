@@ -5,9 +5,11 @@ declined, and why."""
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from meridian.operations import as_decimal
 from meridian.plugin.v1 import operations_pb2 as ops
 from meridian.receive import Heard
@@ -427,6 +429,29 @@ async def test_a_companys_facts_are_read_when_wanted(tmp_path: Path) -> None:
     )
     day = [f for p in recorder.on("RecordReportedFacts") if p.want_id == "w-day" for f in p.facts]
     assert {f.filing.accession_number for f in day} == {"0000900000-26-000012"} and len(day) == 1
+
+
+async def test_a_want_past_the_facts_cap_declines_the_rest_not_covered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import sec_edgar.feed
+
+    monkeypatch.setattr(sec_edgar.feed, "MOST_FACTS", 4)
+    recorder = lake()
+    work = feed(tmp_path, recorder)
+    with caplog.at_level(logging.INFO, logger="sec_edgar"):
+        await work.on_observations_wanted(
+            want("w-cap", ["ENT-NORTHWIND", "ENT-CONTOSO"], dataset=FACTS, data_type=FACT)
+        )
+    # Northwind's first four facts fill the want; Contoso is never read, and
+    # is declined as a company this want does not cover, not as a silent one.
+    assert len(facts_of(recorder)) == 4
+    declined = {
+        (d.want_id, s.entity_id): d.reason for d in recorder.on("DeclineWant") for s in d.subjects
+    }
+    assert declined == {("w-cap", "ENT-CONTOSO"): ops.UNANSWERED_REASON_NOT_COVERED}
+    said = [r.getMessage() for r in caplog.records if "w-cap" in r.getMessage()]
+    assert any("not_covered" in s and "4 facts" in s and CONTOSO in s for s in said), said
 
 
 def test_a_long_concept_keeps_its_period_in_the_key() -> None:
