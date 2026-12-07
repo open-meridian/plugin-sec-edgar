@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Changed: the User-Agent setting's description, reworded so the plugin registry's text screen accepts it.
+
 ## 0.2.0
 
 SDK 0.38.0, contract 31: runs on a core of contract 31, which refuses older plugins.
