@@ -43,7 +43,7 @@ record carries a CIK is answered from EDGAR, reading the older pages of its
 submissions only where the range reaches back past the recent ones;
 declined `not_covered` where no CIK, `beyond_history` before its first
 filing on EDGAR, `source_silent` where it filed nothing then, and every
-company `not_entitled` while the User-Agent is missing or malformed.
+company `not_covered` while the User-Agent is missing or malformed.
 """
 
 from __future__ import annotations
@@ -705,7 +705,7 @@ class Feed(data.Role):
         if key not in KEYS or want.data_type not in ("", *TYPES[key]):
             return {s: "not_covered" for s in subjects}
         if self.waiting:
-            return {s: "not_entitled" for s in subjects}
+            return {s: "not_covered" for s in subjects}
         if key == DIVIDENDS:
             return {
                 s: reason for s in subjects if (reason := await self._wanted_dividends(want, s))
@@ -1076,7 +1076,7 @@ class Feed(data.Role):
         try:
             code = await self.code_of(security, want.want_id)
         except NotGranted:
-            return "not_entitled"
+            return "not_covered"
         cik = (await self.tickers()).get(code, "") if code else ""
         if not cik:
             if code:

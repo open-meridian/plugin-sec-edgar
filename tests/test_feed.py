@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from meridian.errors import NotGranted
 from meridian.operations import as_decimal
 from meridian.plugin.v1 import operations_pb2 as ops
 from meridian.receive import Heard
@@ -246,7 +247,7 @@ async def test_a_missing_or_malformed_user_agent_asks_nothing(tmp_path: Path) ->
         await work.on_observations_wanted(want("w-1", ["ENT-CONTOSO"], day="2026-11-18"))
         assert api.asked == [] and not sent(recorder)
         (declined,) = recorder.on("DeclineWant")
-        assert declined.reason == ops.UNANSWERED_REASON_NOT_ENTITLED
+        assert declined.reason == ops.UNANSWERED_REASON_NOT_COVERED
         assert work.waiting == problem
 
 
@@ -669,6 +670,22 @@ async def test_what_dividends_are_declined_and_why(tmp_path: Path) -> None:
         # July's 8-K states no ex-date: never inferred.
         ("w-3", "INS-LITWARE-B"): ops.UNANSWERED_REASON_SOURCE_SILENT,
     }
+    assert not actions_of(recorder)
+
+
+async def test_dividends_are_declined_not_covered_where_no_instrument_may_be_read(
+    tmp_path: Path,
+) -> None:
+    recorder = lake()
+
+    def refused(params: ops.ResolveInstrumentParams) -> ops.ResolveInstrumentResult:
+        raise NotGranted("ResolveInstrument", "no instrument read granted")
+
+    recorder.answer("ResolveInstrument", refused)
+    work = feed(tmp_path, recorder)
+    await work.on_observations_wanted(dividends_wanted("w-1", ["INS-LITWARE-B"]))
+    (declined,) = recorder.on("DeclineWant")
+    assert declined.reason == ops.UNANSWERED_REASON_NOT_COVERED
     assert not actions_of(recorder)
 
 

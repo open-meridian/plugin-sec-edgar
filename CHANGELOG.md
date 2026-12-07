@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- Fixed: a want is declined `not_covered`, not `not_entitled`, which the lake refuses: every company while the User-Agent is missing or malformed, and a dividends want's security whose record the plugin may not read.
+
 ## 0.2.2
 
-- Changed: a facts want's companies past its 50,000 facts are declined as not covered, not as silent.
+- Changed: one facts want is answered with at most 50,000 facts; its companies past them are declined `not_covered`, not `source_silent`.
 
 ## 0.2.1
 
